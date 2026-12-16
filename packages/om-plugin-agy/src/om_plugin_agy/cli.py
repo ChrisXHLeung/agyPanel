@@ -1,4 +1,4 @@
-"""CLI entry point for ``om-plugin-agy-quota``."""
+"""CLI entry point for ``om-plugin-agy``."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from . import installer
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="om-plugin-agy-quota",
-        description="Install, uninstall, or check status of the AGY quota Omnigent plugin.",
+        prog="om-plugin-agy",
+        description="Install, uninstall, or check status of the unified AGY plugin in Omnigent.",
     )
     parser.add_argument(
         "command",
@@ -24,6 +24,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--omnigent-dir",
         default=None,
         help="Path to the target omnigent package directory (auto-detected if omitted).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit JSON output (default output is JSON).",
     )
     return parser
 

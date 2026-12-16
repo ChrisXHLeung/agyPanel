@@ -1,10 +1,10 @@
-"""Self-contained Shadow DOM frontend widget for the Swarm & Subagent workspace."""
+"""Unified Shadow DOM frontend widget for AGY (Swarm/Subagents, Model Switcher, and Quota)."""
 
 from __future__ import annotations
 
 import hashlib
 
-SWARM_WIDGET_JS = r"""(() => {
+PANEL_WIDGET_JS = r"""(() => {
   const OM_LANG_ZH = (() => {
     try {
       const langs = navigator.languages && navigator.languages.length
@@ -16,20 +16,26 @@ SWARM_WIDGET_JS = r"""(() => {
     }
   })();
   const omT = (zh, en) => (OM_LANG_ZH ? zh : en);
-  if (window.__OM_PLUGIN_AGY_SWARM_PANEL__) return;
-  window.__OM_PLUGIN_AGY_SWARM_PANEL__ = true;
+  if (window.__OM_PLUGIN_AGY__) return;
+  window.__OM_PLUGIN_AGY__ = { version: "0.3.0" };
 
   const BASE_PATH = (typeof window.__OMNIGENT_BASE_PATH__ === "string"
     ? window.__OMNIGENT_BASE_PATH__
     : "").replace(/\/+$/, "");
   const SWARM_URL = `${BASE_PATH}/v1/usage/swarm`;
-  const SLOT_ID = "om-plugin-slot-agy-swarm-panel";
-  const OVERLAY_ID = "om-plugin-overlay-agy-swarm-panel";
-  const TAB_Y_STORAGE_KEY = "omnigent:omplugin-swarm-tab-y";
-  const DRAWER_WIDTH_STORAGE_KEY = "omnigent:omplugin-swarm-drawer-width";
+  const QUOTA_URL = `${BASE_PATH}/v1/usage/quota`;
+  const MODELS_URL = `${BASE_PATH}/v1/usage/agy-models`;
+  const SESSION_URL_PREFIX = `${BASE_PATH}/v1/usage/agy-session`;
+  const ROOT_ID = "om-plugin-agy-root";
+  const TAB_Y_STORAGE_KEY = "omnigent:omplugin-agy-tab-y";
+  const DRAWER_WIDTH_STORAGE_KEY = "omnigent:omplugin-agy-drawer-width";
+  const SECTIONS_STORAGE_KEY = "omnigent:omplugin-agy-sections";
   const SVG_NS = "http://www.w3.org/2000/svg";
   const SWARM_OPEN_POLL_MS = 5000;
   const SWARM_BG_POLL_MS = 15000;
+  const QUOTA_POLL_MS = 120000;
+  const MODELS_TTL_MS = 600000;
+  const TICK_INTERVAL_MS = 30000;
 
   function loadSavedTabY() {
     try {
@@ -69,6 +75,25 @@ SWARM_WIDGET_JS = r"""(() => {
     } catch {}
   }
 
+  function loadSectionCollapsed() {
+    try {
+      const raw = localStorage.getItem(SECTIONS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      }
+    } catch {}
+    return {};
+  }
+
+  function saveSectionCollapsed(map) {
+    try {
+      localStorage.setItem(SECTIONS_STORAGE_KEY, JSON.stringify(map));
+    } catch {}
+  }
+
   function clampDrawerWidth(w) {
     const vw = window.innerWidth || 1280;
     const maxW = Math.max(380, Math.min(760, Math.floor(vw * 0.85)));
@@ -77,12 +102,14 @@ SWARM_WIDGET_JS = r"""(() => {
 
   let currentSessionId = extractSessionId();
   let authBlocked = false;
+  let blockedPath = null;
   let swarmOpen = false;
   let swarmScope = currentSessionId ? "session" : "global";
   let swarmInspectSessionId = null;
   let swarmSubTab = "flow";
   let swarmDrawerWidth = loadSavedDrawerWidth();
   let swarmTabY = loadSavedTabY();
+  let sectionCollapsed = loadSectionCollapsed();
   let orgModalOpen = false;
   let orgModalFullscreen = false;
   let swarmShowHandoffs = true;
@@ -94,6 +121,19 @@ SWARM_WIDGET_JS = r"""(() => {
   let swarmData = null;
   let swarmLoading = false;
   let swarmLastFetchMs = 0;
+
+  let quotaData = null;
+  let quotaLoading = false;
+  let quotaLastFetchMs = 0;
+  let modelsData = null;
+  let modelsLoading = false;
+  let modelsFetchMs = 0;
+  let sessionInfo = null;
+  let sessionLoading = false;
+  let selectedModelId = "";
+  let switching = false;
+  let switchNotice = null;
+
   let lastHref = location.pathname + location.search;
   let tabDrag = null;
   let suppressTabClick = false;
@@ -118,13 +158,26 @@ SWARM_WIDGET_JS = r"""(() => {
     return p === "/login" || p === "/register" || p.startsWith("/auth/");
   }
 
-  const slotHost = document.getElementById(SLOT_ID) || document.createElement("div");
-  slotHost.id = SLOT_ID;
-  const slotShadow = slotHost.shadowRoot || slotHost.attachShadow({ mode: "open" });
-  slotShadow.textContent = "";
+  function isSectionCollapsed(key, defaultCollapsed) {
+    if (Object.prototype.hasOwnProperty.call(sectionCollapsed, key)) {
+      return Boolean(sectionCollapsed[key]);
+    }
+    return Boolean(defaultCollapsed);
+  }
 
-  const slotStyle = document.createElement("style");
-  slotStyle.textContent = `
+  function setSectionCollapsed(key, val) {
+    sectionCollapsed[key] = Boolean(val);
+    saveSectionCollapsed(sectionCollapsed);
+  }
+
+  const rootHost = document.getElementById(ROOT_ID) || document.createElement("div");
+  rootHost.id = ROOT_ID;
+  rootHost.setAttribute("data-om-plugin", "agy");
+  const rootShadow = rootHost.shadowRoot || rootHost.attachShadow({ mode: "open" });
+  rootShadow.textContent = "";
+
+  const rootStyle = document.createElement("style");
+  rootStyle.textContent = `
     :host {
       all: initial;
       font-family: var(--font-sans, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
@@ -181,6 +234,18 @@ SWARM_WIDGET_JS = r"""(() => {
       flex: 0 0 auto;
       background: var(--muted-foreground, #8e99a4);
     }
+    .dot.ok {
+      background: var(--status-green, #2ea65c);
+    }
+    .dot.warn {
+      background: var(--status-yellow, #d4972a);
+    }
+    .dot.crit {
+      background: var(--status-red, #f04858);
+    }
+    .dot.muted {
+      background: var(--muted-foreground, #8e99a4);
+    }
     .pulse-dot {
       width: 6px;
       height: 6px;
@@ -209,49 +274,6 @@ SWARM_WIDGET_JS = r"""(() => {
     .swarm-count.live {
       background: rgba(46, 166, 92, 0.18);
       color: var(--status-green, #2ea65c);
-    }
-    @media (prefers-color-scheme: dark) {
-      .swarm-tab {
-        background: var(--card, rgba(24, 24, 27, 0.94));
-        color: var(--foreground, #f4f4f5);
-      }
-    }
-  `;
-
-  const swarmTab = document.createElement("button");
-  swarmTab.type = "button";
-  swarmTab.className = "swarm-tab";
-  swarmTab.setAttribute("aria-expanded", "false");
-  swarmTab.setAttribute("aria-label", omT("Swarm 子代理分工面板", "Swarm subagent panel"));
-
-  const swarmChevron = document.createElement("span");
-  swarmChevron.className = "swarm-tab-chevron";
-  swarmChevron.textContent = "‹";
-  const swarmDot = document.createElement("span");
-  swarmDot.className = "dot";
-  const swarmTabLabel = document.createElement("span");
-  swarmTabLabel.textContent = "Swarm";
-  const swarmTabCount = document.createElement("span");
-  swarmTabCount.className = "swarm-count";
-  swarmTabCount.style.display = "none";
-
-  swarmTab.append(swarmChevron, swarmDot, swarmTabLabel, swarmTabCount);
-  slotShadow.append(slotStyle, swarmTab);
-
-  const overlayHost = document.getElementById(OVERLAY_ID) || document.createElement("div");
-  overlayHost.id = OVERLAY_ID;
-  const overlayShadow = overlayHost.shadowRoot || overlayHost.attachShadow({ mode: "open" });
-  overlayShadow.textContent = "";
-
-  const overlayStyle = document.createElement("style");
-  overlayStyle.textContent = `
-    :host {
-      all: initial;
-      font-family: var(--font-sans, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-      color: var(--foreground, #18181b);
-    }
-    *, *::before, *::after {
-      box-sizing: border-box;
     }
     .drawer {
       position: fixed;
@@ -355,6 +377,18 @@ SWARM_WIDGET_JS = r"""(() => {
       border-color: rgba(59, 143, 245, 0.45);
       color: var(--status-blue, #3b8ff5);
     }
+    .btn-primary {
+      height: 28px;
+      padding: 0 11px;
+      font-weight: 500;
+      background: var(--foreground, #18181b);
+      color: var(--background, #ffffff);
+      border-color: transparent;
+    }
+    .btn-primary:hover:not(:disabled) {
+      opacity: 0.9;
+      background: var(--primary, #18181b);
+    }
     .btn.org-header-btn {
       border-color: rgba(59, 143, 245, 0.38);
       font-weight: 500;
@@ -364,6 +398,20 @@ SWARM_WIDGET_JS = r"""(() => {
       padding: 0;
       font-size: 14px;
       line-height: 1;
+    }
+    .btn-xs {
+      height: 22px;
+      padding: 0 7px;
+      font-size: 10.5px;
+      border-radius: 6px;
+    }
+    .spin {
+      display: inline-block;
+      animation: omAgySpin 0.9s linear infinite;
+    }
+    @keyframes omAgySpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
     }
     .drawer-tabs {
       display: flex;
@@ -399,44 +447,195 @@ SWARM_WIDGET_JS = r"""(() => {
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
-      padding: 12px 16px 18px;
+      padding: 12px 16px 14px;
       display: flex;
       flex-direction: column;
       gap: 10px;
       scrollbar-width: thin;
       scrollbar-color: rgba(120, 120, 130, 0.35) transparent;
     }
-    .org-launch-card {
-      padding: 9px 10px;
-      border-radius: 9px;
-      background: var(--muted, rgba(120, 120, 130, 0.08));
-      border: 1px solid rgba(59, 143, 245, 0.28);
+    .mod-card {
+      border-radius: 10px;
+      background: var(--muted, rgba(120, 120, 130, 0.06));
+      border: 1px solid var(--border, rgba(120, 120, 130, 0.2));
+      display: flex;
+      flex-direction: column;
+      flex: 0 0 auto;
+    }
+    .mod-card.accent {
+      border-color: rgba(59, 143, 245, 0.32);
+    }
+    .mod-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      flex: 0 0 auto;
+      gap: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
     }
-    .org-launch-info {
+    .mod-head:hover {
+      background: rgba(120, 120, 130, 0.06);
+    }
+    .mod-head-left {
       display: flex;
-      flex-direction: column;
-      gap: 2px;
+      align-items: center;
+      gap: 6px;
       min-width: 0;
       flex: 1 1 auto;
     }
-    .org-launch-title {
+    .mod-chev {
+      font-size: 11px;
+      width: 12px;
+      text-align: center;
+      color: var(--muted-foreground, #71717a);
+      flex: 0 0 auto;
+    }
+    .mod-title {
       font-size: 12px;
       font-weight: 600;
+      flex: 0 0 auto;
+    }
+    .mod-summary {
+      font-size: 11px;
+      color: var(--muted-foreground, #71717a);
+      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .org-launch-meta {
+    .mod-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex: 0 0 auto;
+    }
+    .mod-body {
+      padding: 0 10px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .mod-card.collapsed .mod-body {
+      display: none;
+    }
+    .drawer-bottom-dock {
+      flex: 0 0 auto;
+      padding: 8px 16px 10px;
+      border-top: 1px solid var(--border, rgba(120, 120, 130, 0.2));
+      background: var(--muted, rgba(120, 120, 130, 0.04));
+      display: flex;
+      flex-direction: column;
+    }
+    .bottom-dock-scroll {
+      max-height: 44vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(120, 120, 130, 0.35) transparent;
+    }
+    .model-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .model-select {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border, rgba(120, 120, 130, 0.28));
+      background: var(--background, #ffffff);
+      color: var(--foreground, #18181b);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .model-select:focus {
+      border-color: var(--primary, #3b8ff5);
+    }
+    .model-current {
       font-size: 11px;
       color: var(--muted-foreground, #71717a);
+      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      white-space: nowrap;
+    }
+    .model-feedback {
+      font-size: 11px;
+      line-height: 1.35;
+      color: var(--status-green, #2ea65c);
+    }
+    .model-feedback.err {
+      color: var(--status-red, #f04858);
+    }
+    .pools {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .pool {
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--card, rgba(255, 255, 255, 0.6));
+      border: 1px solid var(--border, rgba(120, 120, 130, 0.16));
+    }
+    .pool-name {
+      font-size: 11.5px;
+      font-weight: 600;
+      margin-bottom: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .q-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      margin-top: 5px;
+    }
+    .q-row:first-of-type {
+      margin-top: 0;
+    }
+    .q-row-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+    }
+    .q-row-label {
+      color: var(--muted-foreground, #71717a);
+    }
+    .q-row-pct {
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .q-row-pct.ok { color: var(--status-green, #2ea65c); }
+    .q-row-pct.warn { color: var(--status-yellow, #d4972a); }
+    .q-row-pct.crit { color: var(--status-red, #f04858); }
+    .bar-track {
+      height: 5px;
+      width: 100%;
+      border-radius: 9999px;
+      background: rgba(120, 120, 130, 0.22);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 9999px;
+      transition: width 0.25s ease;
+      background: var(--status-green, #2ea65c);
+    }
+    .bar-fill.warn { background: var(--status-yellow, #d4972a); }
+    .bar-fill.crit { background: var(--status-red, #f04858); }
+    .reset-text {
+      font-size: 10.5px;
+      color: var(--muted-foreground, #71717a);
+      font-variant-numeric: tabular-nums;
     }
     .btn.org-expand-btn {
       flex: 0 0 auto;
@@ -559,7 +758,7 @@ SWARM_WIDGET_JS = r"""(() => {
     .sub-card {
       padding: 9px 10px;
       border-radius: 9px;
-      background: var(--muted, rgba(120, 120, 130, 0.08));
+      background: var(--card, rgba(255, 255, 255, 0.65));
       border: 1px solid var(--border, rgba(120, 120, 130, 0.18));
       display: flex;
       flex-direction: column;
@@ -629,59 +828,16 @@ SWARM_WIDGET_JS = r"""(() => {
       border-color: rgba(46, 166, 92, 0.32);
       background: rgba(46, 166, 92, 0.1);
     }
-    .diag-card {
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: var(--muted, rgba(120, 120, 130, 0.06));
-      border: 1px solid var(--border, rgba(120, 120, 130, 0.2));
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .diag-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .diag-title {
-      font-size: 12px;
-      font-weight: 600;
-    }
     .diag-controls {
       display: inline-flex;
       align-items: center;
       gap: 4px;
       flex-wrap: wrap;
     }
-    .btn-xs {
-      height: 22px;
-      padding: 0 7px;
-      font-size: 10.5px;
-      border-radius: 6px;
-    }
     .prog-wrap {
-      padding: 9px 10px;
-      border-radius: 9px;
-      background: var(--muted, rgba(120, 120, 130, 0.08));
-      border: 1px solid var(--border, rgba(120, 120, 130, 0.18));
       display: flex;
       flex-direction: column;
       gap: 6px;
-      flex: 0 0 auto;
-    }
-    .prog-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-      font-size: 11.5px;
-    }
-    .prog-nums {
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
     }
     .prog-track {
       height: 6px;
@@ -844,13 +1000,6 @@ SWARM_WIDGET_JS = r"""(() => {
       display: flex;
       flex-direction: column;
       gap: 4px;
-      padding-top: 6px;
-      border-top: 1px dashed var(--border, rgba(120, 120, 130, 0.22));
-    }
-    .handoff-head {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--muted-foreground, #71717a);
     }
     .handoff-item {
       display: flex;
@@ -921,17 +1070,20 @@ SWARM_WIDGET_JS = r"""(() => {
       user-select: none;
     }
     .org-viewport::-webkit-scrollbar,
-    .drawer-body::-webkit-scrollbar {
+    .drawer-body::-webkit-scrollbar,
+    .bottom-dock-scroll::-webkit-scrollbar {
       width: 6px;
       height: 6px;
     }
     .org-viewport::-webkit-scrollbar-thumb,
-    .drawer-body::-webkit-scrollbar-thumb {
+    .drawer-body::-webkit-scrollbar-thumb,
+    .bottom-dock-scroll::-webkit-scrollbar-thumb {
       background: rgba(120, 120, 130, 0.35);
       border-radius: 9999px;
     }
     .org-viewport::-webkit-scrollbar-track,
-    .drawer-body::-webkit-scrollbar-track {
+    .drawer-body::-webkit-scrollbar-track,
+    .bottom-dock-scroll::-webkit-scrollbar-track {
       background: transparent;
     }
     .org-node {
@@ -990,17 +1142,6 @@ SWARM_WIDGET_JS = r"""(() => {
       flex-direction: column;
       gap: 5px;
     }
-    .pulse-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 9999px;
-      background: var(--status-green, #2ea65c);
-      animation: omDrawerPulse 1.5s ease-in-out infinite;
-    }
-    @keyframes omDrawerPulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.8); }
-    }
     .sub-task {
       font-size: 11.5px;
       line-height: 1.4;
@@ -1035,22 +1176,9 @@ SWARM_WIDGET_JS = r"""(() => {
     .sub-link:hover {
       text-decoration: underline;
     }
-    .thread-group {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      padding: 8px 9px;
-      border-radius: 9px;
-      border: 1px dashed var(--border, rgba(120, 120, 130, 0.28));
-    }
-    .thread-title {
-      font-size: 12px;
-      font-weight: 600;
-    }
     .thread-goal {
       font-size: 11px;
       color: var(--muted-foreground, #71717a);
-      margin-bottom: 2px;
     }
     .mention {
       display: inline-block;
@@ -1073,7 +1201,7 @@ SWARM_WIDGET_JS = r"""(() => {
       color: var(--foreground, inherit);
     }
     .empty {
-      padding: 12px 4px;
+      padding: 10px 4px;
       text-align: center;
       color: var(--muted-foreground, #71717a);
       font-size: 12px;
@@ -1101,6 +1229,10 @@ SWARM_WIDGET_JS = r"""(() => {
       color: var(--foreground, inherit);
     }
     @media (prefers-color-scheme: dark) {
+      .swarm-tab {
+        background: var(--card, rgba(24, 24, 27, 0.94));
+        color: var(--foreground, #f4f4f5);
+      }
       .drawer, .org-modal {
         background: var(--popover, var(--card, #18181b));
         color: var(--popover-foreground, var(--foreground, #f4f4f5));
@@ -1109,7 +1241,11 @@ SWARM_WIDGET_JS = r"""(() => {
         background: var(--card, #27272a);
         color: var(--foreground, #f4f4f5);
       }
-      .wf-step, .org-inspector {
+      .model-select {
+        background: var(--background, #09090b);
+        color: var(--foreground, #f4f4f5);
+      }
+      .wf-step, .org-inspector, .sub-card, .pool {
         background: rgba(39, 39, 42, 0.65);
       }
       .org-viewport {
@@ -1141,9 +1277,27 @@ SWARM_WIDGET_JS = r"""(() => {
     }
   `;
 
+  const swarmTab = document.createElement("button");
+  swarmTab.type = "button";
+  swarmTab.className = "swarm-tab";
+  swarmTab.setAttribute("aria-expanded", "false");
+  swarmTab.setAttribute("aria-label", omT("AGY 控制台面板", "AGY control panel"));
+
+  const swarmChevron = document.createElement("span");
+  swarmChevron.className = "swarm-tab-chevron";
+  swarmChevron.textContent = "‹";
+  const swarmDot = document.createElement("span");
+  swarmDot.className = "dot";
+  const swarmTabLabel = document.createElement("span");
+  swarmTabLabel.textContent = "AGY";
+  const swarmTabCount = document.createElement("span");
+  swarmTabCount.className = "swarm-count";
+  swarmTabCount.style.display = "none";
+  swarmTab.append(swarmChevron, swarmDot, swarmTabLabel, swarmTabCount);
+
   const drawer = document.createElement("aside");
   drawer.className = "drawer";
-  drawer.setAttribute("aria-label", omT("Swarm 子代理分工面板", "Swarm subagent panel"));
+  drawer.setAttribute("aria-label", omT("AGY 控制台面板", "AGY control panel"));
 
   const orgModalBackdrop = document.createElement("div");
   orgModalBackdrop.className = "org-modal-backdrop";
@@ -1154,7 +1308,7 @@ SWARM_WIDGET_JS = r"""(() => {
   orgModal.setAttribute("role", "dialog");
   orgModal.setAttribute("aria-label", omT("组织架构图", "Organization chart"));
 
-  overlayShadow.append(overlayStyle, drawer, orgModalBackdrop, orgModal);
+  rootShadow.append(rootStyle, swarmTab, drawer, orgModalBackdrop, orgModal);
 
   function applyTabPosition() {
     const vh = window.innerHeight || 800;
@@ -1170,13 +1324,85 @@ SWARM_WIDGET_JS = r"""(() => {
 
   function mountHosts() {
     if (!document.body) return;
-    if (!document.body.contains(slotHost)) {
-      document.body.appendChild(slotHost);
-    }
-    if (!document.body.contains(overlayHost)) {
-      document.body.appendChild(overlayHost);
+    if (!document.body.contains(rootHost)) {
+      document.body.appendChild(rootHost);
     }
     applyTabPosition();
+  }
+
+  function createCollapsibleCard(sectionKey, titleText, summaryText, buildBodyFn, opts) {
+    const options = opts || {};
+    const collapsed = isSectionCollapsed(sectionKey, Boolean(options.defaultCollapsed));
+
+    const card = document.createElement("div");
+    card.className = `mod-card ${options.accent ? "accent" : ""} ${collapsed ? "collapsed" : ""}`.trim();
+    card.setAttribute("data-section-key", sectionKey);
+
+    const head = document.createElement("div");
+    head.className = "mod-head";
+    head.setAttribute("role", "button");
+    head.setAttribute("tabindex", "0");
+    head.setAttribute("aria-expanded", String(!collapsed));
+
+    const left = document.createElement("div");
+    left.className = "mod-head-left";
+    const chev = document.createElement("span");
+    chev.className = "mod-chev";
+    chev.textContent = collapsed ? "▸" : "▾";
+    left.append(chev);
+
+    if (options.leadingEl) {
+      left.append(options.leadingEl);
+    }
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "mod-title";
+    titleEl.textContent = titleText;
+    left.append(titleEl);
+
+    if (summaryText) {
+      const sumEl = document.createElement("span");
+      sumEl.className = "mod-summary";
+      sumEl.textContent = summaryText;
+      sumEl.title = summaryText;
+      left.append(sumEl);
+    }
+
+    const right = document.createElement("div");
+    right.className = "mod-head-right";
+    if (options.rightEl) {
+      right.append(options.rightEl);
+    }
+
+    function toggle() {
+      setSectionCollapsed(sectionKey, !collapsed);
+      renderDrawer();
+    }
+
+    head.addEventListener("click", (e) => {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest(".mod-head-right")) {
+        return;
+      }
+      toggle();
+    });
+    head.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggle();
+      }
+    });
+
+    head.append(left, right);
+    card.append(head);
+
+    if (!collapsed && typeof buildBodyFn === "function") {
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "mod-body";
+      buildBodyFn(bodyEl);
+      card.append(bodyEl);
+    }
+
+    return card;
   }
 
   function formatRelativeUpdate(iso) {
@@ -1203,6 +1429,90 @@ SWARM_WIDGET_JS = r"""(() => {
     if (hours < 24) return omT(`${hours}h 前`, `${hours}h ago`);
     const days = Math.floor(hours / 24);
     return omT(`${days}d 前`, `${days}d ago`);
+  }
+
+  function formatReset(iso) {
+    if (!iso) return omT("未开始计时", "Not started");
+    const targetMs = Date.parse(iso);
+    if (Number.isNaN(targetMs)) return iso;
+    const diffMs = targetMs - Date.now();
+    const dt = new Date(targetMs);
+    const pad = (n) => String(n).padStart(2, "0");
+    const sameDay = dt.toDateString() === new Date().toDateString();
+    const localTime = sameDay
+      ? `${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+      : `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    if (diffMs <= 0) {
+      return omT(`即将重置 · ${localTime}`, `Resets soon · ${localTime}`);
+    }
+    const totalMins = Math.floor(diffMs / 60000);
+    const days = Math.floor(totalMins / (60 * 24));
+    const hours = Math.floor((totalMins % (60 * 24)) / 60);
+    const mins = totalMins % 60;
+    let rel;
+    if (days > 0) {
+      rel = omT(`${days}天${hours}小时后重置`, `Resets in ${days}d ${hours}h`);
+    } else if (hours > 0) {
+      rel = omT(`${hours}小时${mins}分后重置`, `Resets in ${hours}h ${mins}m`);
+    } else {
+      rel = omT(`${Math.max(1, mins)}分钟后重置`, `Resets in ${Math.max(1, mins)} min`);
+    }
+    return `${rel} · ${localTime}`;
+  }
+
+  function severityClass(pct) {
+    if (typeof pct !== "number") return "muted";
+    if (pct < 10) return "crit";
+    if (pct < 20) return "warn";
+    return "ok";
+  }
+
+  function worstQuotaSeverity(pools) {
+    let worst = 100;
+    let seen = false;
+    for (const pool of pools || []) {
+      for (const k of ["five_hour", "weekly"]) {
+        const w = pool && pool[k];
+        if (w && typeof w.remaining_pct === "number") {
+          seen = true;
+          if (w.remaining_pct < worst) worst = w.remaining_pct;
+        }
+      }
+    }
+    return seen ? severityClass(worst) : "muted";
+  }
+
+  function buildQuotaSummary(pools) {
+    if (!Array.isArray(pools) || pools.length === 0) {
+      return { text: omT("配额未获取", "Quota unavailable"), title: "" };
+    }
+    const gemini = pools.find((p) => p.id === "gemini") || pools[0];
+    const claude = pools.find((p) => p.id === "claude_gpt");
+    const parts = [];
+    if (gemini) {
+      const prefix = gemini.id === "gemini" ? "G" : gemini.short_name;
+      const fh = gemini.five_hour ? `5h ${gemini.five_hour.remaining_pct}%` : "";
+      const wk = gemini.weekly ? omT(`周 ${gemini.weekly.remaining_pct}%`, `Wk ${gemini.weekly.remaining_pct}%`) : "";
+      const joined = [fh, wk].filter(Boolean).join(" · ");
+      if (joined) parts.push(`${prefix} ${joined}`);
+    }
+    if (claude) {
+      const c5 = claude.five_hour?.remaining_pct;
+      const cw = claude.weekly?.remaining_pct;
+      const cParts = [];
+      if (typeof c5 === "number" && c5 < 100) cParts.push(`5h ${c5}%`);
+      if (typeof cw === "number" && cw < 100) cParts.push(omT(`周 ${cw}%`, `Wk ${cw}%`));
+      if (cParts.length > 0) parts.push(`C ${cParts.join(" · ")}`);
+    }
+    const tooltipLines = pools.map((p) => {
+      const fh = p.five_hour ? `5h ${p.five_hour.remaining_pct}%` : "5h -";
+      const wk = p.weekly ? omT(`周 ${p.weekly.remaining_pct}%`, `Wk ${p.weekly.remaining_pct}%`) : omT("周 -", "Wk -");
+      return `${p.name}: ${fh} / ${wk}`;
+    });
+    return {
+      text: parts.join(" · ") || omT("AGY 配额", "AGY quota"),
+      title: tooltipLines.join("\n"),
+    };
   }
 
   function statusBadgeLabel(st) {
@@ -1363,57 +1673,54 @@ SWARM_WIDGET_JS = r"""(() => {
     }
   }
 
-  function renderProgressSummary(workflow) {
+  function renderProgressCollapsible(workflow) {
     const summary = workflow?.summary || {};
     const total = Number(summary.total || 0);
     const done = Number(summary.done || 0);
     const pct = Math.max(0, Math.min(100, Number(summary.percent || (total > 0 ? Math.round((done / total) * 100) : 0))));
     const rem = Math.max(0, total - done);
 
-    const wrap = document.createElement("div");
-    wrap.className = "prog-wrap";
+    return createCollapsibleCard(
+      "workflow_progress",
+      omT("流程进度", "Workflow progress"),
+      omT(`${done}/${total} (${pct}%) · 剩余 ${rem} 步`, `${done}/${total} (${pct}%) · ${rem} left`),
+      (box) => {
+        const wrap = document.createElement("div");
+        wrap.className = "prog-wrap";
 
-    const top = document.createElement("div");
-    top.className = "prog-top";
-    const lbl = document.createElement("span");
-    lbl.className = "diag-title";
-    lbl.textContent = omT("流程进度", "Workflow progress");
-    const nums = document.createElement("span");
-    nums.className = "prog-nums";
-    nums.textContent = `${done} / ${total} (${pct}%)`;
-    top.append(lbl, nums);
+        const track = document.createElement("div");
+        track.className = "prog-track";
+        const fill = document.createElement("div");
+        fill.className = "prog-fill";
+        fill.style.width = `${pct}%`;
+        track.append(fill);
 
-    const track = document.createElement("div");
-    track.className = "prog-track";
-    const fill = document.createElement("div");
-    fill.className = "prog-fill";
-    fill.style.width = `${pct}%`;
-    track.append(fill);
+        const meta = document.createElement("div");
+        meta.className = "prog-meta";
+        const curr = document.createElement("div");
+        curr.className = "prog-curr";
+        if (summary.current_step_title) {
+          const badge = document.createElement("span");
+          badge.className = "st-badge working";
+          badge.textContent = omT("当前步骤", "Current");
+          const ct = document.createElement("span");
+          ct.className = "prog-curr-title";
+          ct.textContent = summary.current_step_title;
+          ct.title = summary.current_step_title;
+          curr.append(badge, ct);
+        } else if (workflow?.source) {
+          const sLbl = document.createElement("span");
+          sLbl.textContent = workflowSourceLabel(workflow.source);
+          curr.append(sLbl);
+        }
+        const remEl = document.createElement("span");
+        remEl.textContent = omT(`剩余 ${rem} 步`, `${rem} left`);
+        meta.append(curr, remEl);
 
-    const meta = document.createElement("div");
-    meta.className = "prog-meta";
-    const curr = document.createElement("div");
-    curr.className = "prog-curr";
-    if (summary.current_step_title) {
-      const badge = document.createElement("span");
-      badge.className = "st-badge working";
-      badge.textContent = omT("当前步骤", "Current");
-      const ct = document.createElement("span");
-      ct.className = "prog-curr-title";
-      ct.textContent = summary.current_step_title;
-      ct.title = summary.current_step_title;
-      curr.append(badge, ct);
-    } else if (workflow?.source) {
-      const sLbl = document.createElement("span");
-      sLbl.textContent = workflowSourceLabel(workflow.source);
-      curr.append(sLbl);
-    }
-    const remEl = document.createElement("span");
-    remEl.textContent = omT(`剩余 ${rem} 步`, `${rem} left`);
-    meta.append(curr, remEl);
-
-    wrap.append(top, track, meta);
-    return wrap;
+        wrap.append(track, meta);
+        box.append(wrap);
+      }
+    );
   }
 
   function stepStatusIcon(st) {
@@ -1474,156 +1781,147 @@ SWARM_WIDGET_JS = r"""(() => {
     return box;
   }
 
-  function renderWorkflowDiagram(workflow) {
-    const card = document.createElement("div");
-    card.className = "diag-card";
-
-    const head = document.createElement("div");
-    head.className = "diag-head";
-    const title = document.createElement("span");
-    title.className = "diag-title";
-    title.textContent = omT("工作流程图", "Workflow flowchart");
-    head.append(title);
-
-    const ctrls = document.createElement("div");
-    ctrls.className = "diag-controls";
-    if (workflow?.source) {
-      const srcBadge = document.createElement("span");
-      srcBadge.className = "st-badge";
-      srcBadge.textContent = workflowSourceLabel(workflow.source);
-      ctrls.append(srcBadge);
-    }
-    head.append(ctrls);
-    card.append(head);
-
+  function renderWorkflowStepsCollapsible(workflow) {
     const steps = Array.isArray(workflow?.steps) ? workflow.steps : [];
-    if (steps.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty";
-      empty.textContent = omT("暂无流程步骤数据", "No workflow steps available");
-      card.append(empty);
-      return card;
-    }
+    const srcLbl = workflow?.source ? workflowSourceLabel(workflow.source) : "";
+    const sumText = [srcLbl, omT(`${steps.length} 步`, `${steps.length} steps`)].filter(Boolean).join(" · ");
 
-    const list = document.createElement("div");
-    list.className = "wf-list";
-
-    steps.forEach((step, idx) => {
-      const st = step.status || "pending";
-      const stepEl = document.createElement("div");
-      stepEl.className = `wf-step ${st}`;
-
-      const top = document.createElement("div");
-      top.className = "wf-step-top";
-      const left = document.createElement("div");
-      left.className = "wf-step-left";
-      const num = document.createElement("span");
-      num.className = "wf-step-num";
-      num.textContent = `#${step.index ?? idx + 1}`;
-      const stTitle = document.createElement("span");
-      stTitle.className = "wf-step-title";
-      stTitle.textContent = step.title || omT(`步骤 ${idx + 1}`, `Step ${idx + 1}`);
-      left.append(stepStatusIcon(st), num, stTitle);
-      top.append(left, statusBadgeEl(st));
-      stepEl.append(top);
-
-      if (step.detail) {
-        const det = document.createElement("div");
-        det.className = "wf-step-detail";
-        det.textContent = step.detail;
-        stepEl.append(det);
-      }
-
-      const owners = Array.isArray(step.owners) ? step.owners : [];
-      if (owners.length > 0) {
-        const ownersWrap = document.createElement("div");
-        ownersWrap.className = "wf-owners";
-        if (step.parallel && owners.length > 1) {
-          const pBadge = document.createElement("span");
-          pBadge.className = "st-badge waiting";
-          pBadge.textContent = omT("并行", "Parallel");
-          ownersWrap.append(pBadge);
+    return createCollapsibleCard(
+      "workflow_steps",
+      omT("工作流程图", "Workflow flowchart"),
+      sumText,
+      (box) => {
+        if (steps.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "empty";
+          empty.textContent = omT("暂无流程步骤数据", "No workflow steps available");
+          box.append(empty);
+          return;
         }
-        const liveActivities = [];
-        for (const owner of owners) {
-          const chip = document.createElement("span");
-          chip.className = "wf-owner-chip";
-          const oDot = document.createElement("span");
-          oDot.className = "wf-owner-dot";
-          oDot.style.background = statusColor(owner.status);
-          chip.append(oDot);
-          if (owner.session_id) {
-            const lnk = document.createElement("a");
-            lnk.className = "sub-link";
-            lnk.href = `${BASE_PATH}/c/${encodeURIComponent(owner.session_id)}`;
-            lnk.textContent = owner.name || "Agent";
-            chip.append(lnk);
-          } else {
-            const nm = document.createElement("span");
-            nm.textContent = owner.name || "Agent";
-            chip.append(nm);
+
+        const list = document.createElement("div");
+        list.className = "wf-list";
+
+        steps.forEach((step, idx) => {
+          const st = step.status || "pending";
+          const stepEl = document.createElement("div");
+          stepEl.className = `wf-step ${st}`;
+
+          const top = document.createElement("div");
+          top.className = "wf-step-top";
+          const left = document.createElement("div");
+          left.className = "wf-step-left";
+          const num = document.createElement("span");
+          num.className = "wf-step-num";
+          num.textContent = `#${step.index ?? idx + 1}`;
+          const stTitle = document.createElement("span");
+          stTitle.className = "wf-step-title";
+          stTitle.textContent = step.title || omT(`步骤 ${idx + 1}`, `Step ${idx + 1}`);
+          left.append(stepStatusIcon(st), num, stTitle);
+          top.append(left, statusBadgeEl(st));
+          stepEl.append(top);
+
+          if (step.detail) {
+            const det = document.createElement("div");
+            det.className = "wf-step-detail";
+            det.textContent = step.detail;
+            stepEl.append(det);
           }
-          ownersWrap.append(chip);
-          if (owner.activity && (st === "in_progress" || st === "working" || st === "waiting" || st === "blocked")) {
-            liveActivities.push(`${owner.name}: ${owner.activity}`);
+
+          const owners = Array.isArray(step.owners) ? step.owners : [];
+          if (owners.length > 0) {
+            const ownersWrap = document.createElement("div");
+            ownersWrap.className = "wf-owners";
+            if (step.parallel && owners.length > 1) {
+              const pBadge = document.createElement("span");
+              pBadge.className = "st-badge waiting";
+              pBadge.textContent = omT("并行", "Parallel");
+              ownersWrap.append(pBadge);
+            }
+            const liveActivities = [];
+            for (const owner of owners) {
+              const chip = document.createElement("span");
+              chip.className = "wf-owner-chip";
+              const oDot = document.createElement("span");
+              oDot.className = "wf-owner-dot";
+              oDot.style.background = statusColor(owner.status);
+              chip.append(oDot);
+              if (owner.session_id) {
+                const lnk = document.createElement("a");
+                lnk.className = "sub-link";
+                lnk.href = `${BASE_PATH}/c/${encodeURIComponent(owner.session_id)}`;
+                lnk.textContent = owner.name || "Agent";
+                chip.append(lnk);
+              } else {
+                const nm = document.createElement("span");
+                nm.textContent = owner.name || "Agent";
+                chip.append(nm);
+              }
+              ownersWrap.append(chip);
+              if (owner.activity && (st === "in_progress" || st === "working" || st === "waiting" || st === "blocked")) {
+                liveActivities.push(`${owner.name}: ${owner.activity}`);
+              }
+            }
+            stepEl.append(ownersWrap);
+            for (const actLine of liveActivities.slice(0, 3)) {
+              const actEl = document.createElement("div");
+              actEl.className = "sub-act";
+              actEl.textContent = actLine;
+              stepEl.append(actEl);
+            }
           }
-        }
-        stepEl.append(ownersWrap);
-        for (const actLine of liveActivities.slice(0, 3)) {
-          const actEl = document.createElement("div");
-          actEl.className = "sub-act";
-          actEl.textContent = actLine;
-          stepEl.append(actEl);
-        }
+
+          list.append(stepEl);
+          if (idx < steps.length - 1) {
+            list.append(createWorkflowConnectorSvg(st));
+          }
+        });
+
+        box.append(list);
       }
+    );
+  }
 
-      list.append(stepEl);
-      if (idx < steps.length - 1) {
-        list.append(createWorkflowConnectorSvg(st));
-      }
-    });
-
-    card.append(list);
-
+  function renderHandoffsCollapsible(workflow) {
     const handoffs = Array.isArray(workflow?.handoffs) ? workflow.handoffs : [];
-    if (handoffs.length > 0) {
-      const strip = document.createElement("div");
-      strip.className = "handoff-strip";
-      const hHead = document.createElement("div");
-      hHead.className = "handoff-head";
-      hHead.textContent = omT("最近交接", "Recent handoffs");
-      strip.append(hHead);
+    if (handoffs.length === 0) return null;
 
-      for (const h of handoffs.slice(-8)) {
-        const row = document.createElement("div");
-        row.className = "handoff-item";
-        const kind = String(h.kind || "message");
-        const kEl = document.createElement("span");
-        kEl.className = `handoff-kind ${kind}`;
-        kEl.textContent = kind === "brief" ? "brief" : `[${kind}]`;
+    return createCollapsibleCard(
+      "workflow_handoffs",
+      omT("最近交接", "Recent handoffs"),
+      omT(`${handoffs.length} 条`, `${handoffs.length}`),
+      (box) => {
+        const strip = document.createElement("div");
+        strip.className = "handoff-strip";
+        for (const h of handoffs.slice(-8)) {
+          const row = document.createElement("div");
+          row.className = "handoff-item";
+          const kind = String(h.kind || "message");
+          const kEl = document.createElement("span");
+          kEl.className = `handoff-kind ${kind}`;
+          kEl.textContent = kind === "brief" ? "brief" : `[${kind}]`;
 
-        const hBody = document.createElement("div");
-        hBody.className = "handoff-body";
-        const route = document.createElement("span");
-        route.className = "handoff-route";
-        route.textContent = `${h.from || "?"} → ${h.to || "?"}`;
-        hBody.append(route);
-        if (h.snippet) {
-          hBody.append(document.createTextNode(` · ${h.snippet}`));
+          const hBody = document.createElement("div");
+          hBody.className = "handoff-body";
+          const route = document.createElement("span");
+          route.className = "handoff-route";
+          route.textContent = `${h.from || "?"} → ${h.to || "?"}`;
+          hBody.append(route);
+          if (h.snippet) {
+            hBody.append(document.createTextNode(` · ${h.snippet}`));
+          }
+          row.append(kEl, hBody);
+          if (h.time) {
+            const tm = document.createElement("span");
+            tm.className = "handoff-time";
+            tm.textContent = formatEpochRelative(h.time);
+            row.append(tm);
+          }
+          strip.append(row);
         }
-        row.append(kEl, hBody);
-        if (h.time) {
-          const tm = document.createElement("span");
-          tm.className = "handoff-time";
-          tm.textContent = formatEpochRelative(h.time);
-          row.append(tm);
-        }
-        strip.append(row);
+        box.append(strip);
       }
-      card.append(strip);
-    }
-
-    return card;
+    );
   }
 
   function isSessionView() {
@@ -1647,7 +1945,7 @@ SWARM_WIDGET_JS = r"""(() => {
     return "flow";
   }
 
-  function renderOrgChartQuickCard(orgChart) {
+  function renderOrgLaunchCollapsible(orgChart) {
     const nodes = Array.isArray(orgChart?.nodes) ? orgChart.nodes : [];
     const edges = Array.isArray(orgChart?.edges) ? orgChart.edges : [];
     const handoffCount = edges.filter((e) => e.kind === "handoff").length;
@@ -1662,38 +1960,34 @@ SWARM_WIDGET_JS = r"""(() => {
       }
     }
 
-    const card = document.createElement("div");
-    card.className = "org-launch-card";
-
-    const info = document.createElement("div");
-    info.className = "org-launch-info";
-
-    const title = document.createElement("div");
-    title.className = "org-launch-title";
-    title.textContent = omT(`组织架构图 · ${nodes.length} 节点`, `Organization chart · ${nodes.length} nodes`);
-
-    const meta = document.createElement("div");
-    meta.className = "org-launch-meta";
-    const metaParts = [
+    const summaryParts = [
+      omT(`${nodes.length} 节点`, `${nodes.length} nodes`),
       omT(`${activeCount} 活跃`, `${activeCount} active`),
-      omT(`${doneCount} 已完成`, `${doneCount} done`),
+      omT(`${doneCount} 完成`, `${doneCount} done`),
     ];
-    if (handoffCount > 0) {
-      metaParts.push(omT(`${handoffCount} 交接`, `${handoffCount} handoffs`));
-    }
-    meta.textContent = metaParts.join(" · ");
-    info.append(title, meta);
-
     const expandBtn = document.createElement("button");
     expandBtn.type = "button";
-    expandBtn.className = `btn org-expand-btn ${orgModalOpen ? "active" : ""}`.trim();
-    expandBtn.textContent = omT("展开架构图 ⤢", "Expand org chart ⤢");
-    expandBtn.addEventListener("click", () => {
+    expandBtn.className = `btn btn-xs org-expand-btn ${orgModalOpen ? "active" : ""}`.trim();
+    expandBtn.textContent = omT("展开 ⤢", "Expand ⤢");
+    expandBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
       setOrgModalOpen(true);
     });
 
-    card.append(info, expandBtn);
-    return card;
+    return createCollapsibleCard(
+      "org_launch",
+      omT("组织架构图", "Organization chart"),
+      summaryParts.join(" · "),
+      (box) => {
+        const desc = document.createElement("div");
+        desc.className = "sub-act";
+        desc.textContent = handoffCount > 0
+          ? omT(`包含 ${handoffCount} 条成员交接连线，点击右侧「展开 ⤢」在独立大画布查看完整层级与节点详情。`, `Includes ${handoffCount} handoff edges; click Expand to inspect full hierarchy & node details.`)
+          : omT("点击右侧「展开 ⤢」在独立大画布查看完整层级与节点详情。", "Click Expand to view the full hierarchy and node details in a pop-out canvas.");
+        box.append(desc);
+      },
+      { accent: true, rightEl: expandBtn }
+    );
   }
 
   function renderOrgChart(orgChart) {
@@ -2324,9 +2618,47 @@ SWARM_WIDGET_JS = r"""(() => {
     }
   }
 
+  function hasAntigravitySession() {
+    return Boolean(
+      !authBlocked &&
+      !isAuthRoute() &&
+      currentSessionId &&
+      sessionInfo &&
+      sessionInfo.is_antigravity
+    );
+  }
+
+  function sessionStatusMeta() {
+    if (sessionInfo?.live && sessionInfo?.busy) {
+      return { badgeClass: "st-badge blocked", label: omT("生成中", "Generating") };
+    }
+    if (sessionInfo?.live) {
+      return { badgeClass: "st-badge working", label: omT("运行中", "Running") };
+    }
+    return { badgeClass: "st-badge", label: omT("休眠中", "Sleeping") };
+  }
+
+  function resolveInitialModelSelection(models) {
+    if (!Array.isArray(models) || models.length === 0) return "";
+    if (selectedModelId && models.some((m) => m.id === selectedModelId)) {
+      return selectedModelId;
+    }
+    if (sessionInfo?.current_model_id && models.some((m) => m.id === sessionInfo.current_model_id)) {
+      return sessionInfo.current_model_id;
+    }
+    if (sessionInfo?.current_model) {
+      const target = String(sessionInfo.current_model).trim().toLowerCase();
+      const match = models.find(
+        (m) => m.id.toLowerCase() === target || m.display_name.toLowerCase() === target
+      );
+      if (match) return match.id;
+    }
+    return models[0].id;
+  }
+
   function renderTab() {
     if (authBlocked || isAuthRoute()) {
-      slotHost.style.display = "none";
+      rootHost.style.display = "none";
       swarmOpen = false;
       orgModalOpen = false;
       orgModalFullscreen = false;
@@ -2336,7 +2668,7 @@ SWARM_WIDGET_JS = r"""(() => {
       swarmTab.setAttribute("aria-expanded", "false");
       return;
     }
-    slotHost.style.display = "block";
+    rootHost.style.display = "block";
 
     const activeCnt = Number(swarmData?.active_count || 0);
     const totalCnt = Number(swarmData?.total_count || 0);
@@ -2344,24 +2676,31 @@ SWARM_WIDGET_JS = r"""(() => {
     swarmTab.setAttribute("aria-expanded", String(swarmOpen));
     swarmChevron.textContent = swarmOpen ? "›" : "‹";
 
+    const qSum = quotaData?.ok ? buildQuotaSummary(quotaData.pools) : null;
+    const tipParts = [];
     if (activeCnt > 0) {
       swarmDot.className = "pulse-dot";
       swarmTabCount.textContent = String(activeCnt);
       swarmTabCount.className = "swarm-count live";
       swarmTabCount.style.display = "inline-flex";
-      swarmTab.title = omT(`${activeCnt} 个子代理正在运行`, `${activeCnt} subagent(s) running`);
+      tipParts.push(omT(`${activeCnt} 个子代理正在运行`, `${activeCnt} subagent(s) running`));
     } else if (totalCnt > 0) {
-      swarmDot.className = "dot";
+      const sev = quotaData?.ok ? worstQuotaSeverity(quotaData.pools) : "muted";
+      swarmDot.className = `dot ${sev}`.trim();
       swarmTabCount.textContent = String(totalCnt);
       swarmTabCount.className = "swarm-count";
       swarmTabCount.style.display = "inline-flex";
-      swarmTab.title = omT(`共 ${totalCnt} 个子代理/分工记录`, `${totalCnt} subagent/assignment record(s)`);
+      tipParts.push(omT(`共 ${totalCnt} 个子代理/分工记录`, `${totalCnt} subagent/assignment record(s)`));
     } else {
-      swarmDot.className = "dot";
+      const sev = quotaData?.ok ? worstQuotaSeverity(quotaData.pools) : "muted";
+      swarmDot.className = `dot ${sev}`.trim();
       swarmTabCount.style.display = "none";
-      swarmTab.title = omT("打开 Swarm 子代理分工面板", "Open Swarm subagent panel");
+      tipParts.push(omT("打开 AGY 控制台面板", "Open AGY control panel"));
     }
-
+    if (qSum?.text) {
+      tipParts.push(qSum.text);
+    }
+    swarmTab.title = tipParts.join(" · ");
     applyTabPosition();
   }
 
@@ -2418,7 +2757,7 @@ SWARM_WIDGET_JS = r"""(() => {
     const cardEl = document.createElement("div");
     cardEl.className = "sub-card";
     if (sub.depth > 1) {
-      cardEl.style.marginLeft = `${Math.min(24, (sub.depth - 1) * 12)}px`;
+      cardEl.style.marginLeft = `${Math.min(20, (sub.depth - 1) * 10)}px`;
     }
 
     const top = document.createElement("div");
@@ -2621,61 +2960,78 @@ SWARM_WIDGET_JS = r"""(() => {
         return;
       }
       if (d.workflow && d.workflow.summary) {
-        body.append(renderProgressSummary(d.workflow));
+        body.append(renderProgressCollapsible(d.workflow));
       }
       if (hasOrg) {
-        body.append(renderOrgChartQuickCard(d.org_chart));
+        body.append(renderOrgLaunchCollapsible(d.org_chart));
       }
-      body.append(renderWorkflowDiagram(d.workflow || null));
+      body.append(renderWorkflowStepsCollapsible(d.workflow || null));
+      const hCard = renderHandoffsCollapsible(d.workflow || null);
+      if (hCard) body.append(hCard);
       return;
     }
 
     if (ns && activeSubTab === "board") {
       const posts = Array.isArray(ns.board) ? [...ns.board].reverse() : [];
-      if (posts.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "empty";
-        empty.textContent = omT("留言板暂无消息", "No messages on the board yet");
-        body.append(empty);
-      } else {
-        for (const p of posts) {
-          const cardEl = document.createElement("div");
-          cardEl.className = "sub-card";
-          const top = document.createElement("div");
-          top.className = "sub-top";
-          const ag = document.createElement("span");
-          ag.className = "sub-role";
-          ag.textContent = `#${p.seq} ${p.agent}`;
-          const tm = document.createElement("span");
-          tm.className = "subtitle";
-          tm.textContent = formatEpochRelative(p.time);
-          top.append(ag, tm);
+      body.append(
+        createCollapsibleCard(
+          "board_posts",
+          omT("留言板消息", "Board messages"),
+          omT(`${posts.length} 条`, `${posts.length}`),
+          (box) => {
+            if (posts.length === 0) {
+              const empty = document.createElement("div");
+              empty.className = "empty";
+              empty.textContent = omT("留言板暂无消息", "No messages on the board yet");
+              box.append(empty);
+              return;
+            }
+            for (const p of posts) {
+              const cardEl = document.createElement("div");
+              cardEl.className = "sub-card";
+              const top = document.createElement("div");
+              top.className = "sub-top";
+              const ag = document.createElement("span");
+              ag.className = "sub-role";
+              ag.textContent = `#${p.seq} ${p.agent}`;
+              const tm = document.createElement("span");
+              tm.className = "subtitle";
+              tm.textContent = formatEpochRelative(p.time);
+              top.append(ag, tm);
 
-          const txt = document.createElement("div");
-          txt.className = "sub-task";
-          renderMentionText(txt, p.text);
-          cardEl.append(top, txt);
-          body.append(cardEl);
-        }
-      }
+              const txt = document.createElement("div");
+              txt.className = "sub-task";
+              renderMentionText(txt, p.text);
+              cardEl.append(top, txt);
+              box.append(cardEl);
+            }
+          }
+        )
+      );
       return;
     }
 
     if (ns) {
       if (ns.goal && (ns.goal.title || ns.goal.line)) {
-        const goalBox = document.createElement("div");
-        goalBox.className = "sub-card";
-        const gt = document.createElement("div");
-        gt.className = "sub-role";
-        gt.textContent = omT(`Swarm 目标：${ns.goal.title || ns.title}`, `Swarm goal: ${ns.goal.title || ns.title}`);
-        goalBox.append(gt);
-        if (ns.goal.line) {
-          const gl = document.createElement("div");
-          gl.className = "sub-act";
-          gl.textContent = ns.goal.line;
-          goalBox.append(gl);
-        }
-        body.append(goalBox);
+        body.append(
+          createCollapsibleCard(
+            "swarm_goal",
+            omT("Swarm 目标", "Swarm goal"),
+            ns.goal.title || ns.title || "",
+            (box) => {
+              const gt = document.createElement("div");
+              gt.className = "sub-role";
+              gt.textContent = ns.goal.title || ns.title || "";
+              box.append(gt);
+              if (ns.goal.line) {
+                const gl = document.createElement("div");
+                gl.className = "sub-act";
+                gl.textContent = ns.goal.line;
+                box.append(gl);
+              }
+            }
+          )
+        );
       }
 
       const members = Array.isArray(ns.members) ? ns.members : [];
@@ -2688,135 +3044,423 @@ SWARM_WIDGET_JS = r"""(() => {
       for (const t of ns.threads || []) {
         const tMembers = (t.tasks || []).map((name) => byName.get(name)).filter(Boolean);
         if (tMembers.length === 0) continue;
-        const grp = document.createElement("div");
-        grp.className = "thread-group";
-        const tt = document.createElement("div");
-        tt.className = "thread-title";
-        tt.textContent = t.title || t.id;
-        grp.append(tt);
-        if (t.goal) {
-          const tg = document.createElement("div");
-          tg.className = "thread-goal";
-          tg.textContent = t.goal;
-          grp.append(tg);
-        }
-        for (const m of tMembers) {
-          assigned.add(m.name);
-          grp.append(renderSwarmMemberCard(m));
-        }
-        body.append(grp);
+        for (const m of tMembers) assigned.add(m.name);
+        body.append(
+          createCollapsibleCard(
+            `thread:${t.id || t.title}`,
+            t.title || t.id,
+            omT(`${tMembers.length} 成员`, `${tMembers.length} member(s)`),
+            (box) => {
+              if (t.goal) {
+                const tg = document.createElement("div");
+                tg.className = "thread-goal";
+                tg.textContent = t.goal;
+                box.append(tg);
+              }
+              for (const m of tMembers) {
+                box.append(renderSwarmMemberCard(m));
+              }
+            }
+          )
+        );
       }
 
       const unassigned = visibleMembers.filter((m) => !assigned.has(m.name));
-      for (const m of unassigned) {
-        body.append(renderSwarmMemberCard(m));
+      if (unassigned.length > 0) {
+        body.append(
+          createCollapsibleCard(
+            "swarm_unassigned",
+            omT("其他成员", "Other members"),
+            omT(`${unassigned.length} 成员`, `${unassigned.length} member(s)`),
+            (box) => {
+              for (const m of unassigned) {
+                box.append(renderSwarmMemberCard(m));
+              }
+            }
+          )
+        );
       }
     }
 
     if (tree && Array.isArray(tree.subagents) && tree.subagents.length > 0) {
-      if (tree.root) {
-        const rootCard = document.createElement("div");
-        rootCard.className = "sub-card";
-        const rTop = document.createElement("div");
-        rTop.className = "sub-top";
-        const rTitle = document.createElement("span");
-        rTitle.className = "sub-role";
-        rTitle.textContent = omT(`主代理：${tree.root.title}`, `Main agent: ${tree.root.title}`);
-        rTitle.title = tree.root.title;
-        const rBadge = document.createElement("span");
-        rBadge.className = "st-badge";
-        rBadge.textContent = tree.root.model || "Coordinator";
-        rTop.append(rTitle, rBadge);
-        rootCard.append(rTop);
-        body.append(rootCard);
-      }
-
       const subs = swarmActiveOnly
         ? tree.subagents.filter(
             (s) => s.status === "working" || s.status === "blocked" || s.status === "waiting"
           )
         : tree.subagents;
-      if (subs.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "empty";
-        empty.textContent = omT("当前没有活跃中的子代理", "No active subagents");
-        body.append(empty);
-      } else {
-        for (const sub of subs) {
-          body.append(renderSubagentCard(sub));
-        }
-      }
+      body.append(
+        createCollapsibleCard(
+          "subagents_list",
+          omT("子代理层级", "Subagent hierarchy"),
+          omT(`${subs.length} 个`, `${subs.length}`),
+          (box) => {
+            if (tree.root) {
+              const rootCard = document.createElement("div");
+              rootCard.className = "sub-card";
+              const rTop = document.createElement("div");
+              rTop.className = "sub-top";
+              const rTitle = document.createElement("span");
+              rTitle.className = "sub-role";
+              rTitle.textContent = omT(`主代理：${tree.root.title}`, `Main agent: ${tree.root.title}`);
+              rTitle.title = tree.root.title;
+              const rBadge = document.createElement("span");
+              rBadge.className = "st-badge";
+              rBadge.textContent = tree.root.model || "Coordinator";
+              rTop.append(rTitle, rBadge);
+              rootCard.append(rTop);
+              box.append(rootCard);
+            }
+            if (subs.length === 0) {
+              const empty = document.createElement("div");
+              empty.className = "empty";
+              empty.textContent = omT("当前没有活跃中的子代理", "No active subagents");
+              box.append(empty);
+            } else {
+              for (const sub of subs) {
+                box.append(renderSubagentCard(sub));
+              }
+            }
+          }
+        )
+      );
     }
   }
 
   function renderGlobalSwarmBody(body, d) {
     const sessions = Array.isArray(d?.sessions) ? d.sessions : [];
-    if (sessions.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty";
-      empty.textContent = swarmLoading ? omT("正在加载全局子代理记录…", "Loading global subagent records…") : omT("近期暂无包含 Swarm 或子代理的会话", "No recent sessions with Swarm or subagents");
-      body.append(empty);
-      return;
-    }
+    body.append(
+      createCollapsibleCard(
+        "global_sessions",
+        omT("近期 Swarm / 子代理会话", "Recent Swarm / Subagent sessions"),
+        omT(`${sessions.length} 个会话`, `${sessions.length} session(s)`),
+        (box) => {
+          if (sessions.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "empty";
+            empty.textContent = swarmLoading ? omT("正在加载全局子代理记录…", "Loading global subagent records…") : omT("近期暂无包含 Swarm 或子代理的会话", "No recent sessions with Swarm or subagents");
+            box.append(empty);
+            return;
+          }
+          for (const s of sessions) {
+            const cardEl = document.createElement("div");
+            cardEl.className = "sub-card clickable";
+            cardEl.addEventListener("click", () => {
+              swarmInspectSessionId = s.id;
+              swarmSubTab = "flow";
+              selectedOrgNodeId = null;
+              orgModalOpen = false;
+              orgModalFullscreen = false;
+              fetchSwarm(true);
+            });
 
-    for (const s of sessions) {
-      const cardEl = document.createElement("div");
-      cardEl.className = "sub-card clickable";
-      cardEl.addEventListener("click", () => {
-        swarmInspectSessionId = s.id;
-        swarmSubTab = "flow";
-        selectedOrgNodeId = null;
-        orgModalOpen = false;
-        orgModalFullscreen = false;
-        fetchSwarm(true);
-      });
+            const top = document.createElement("div");
+            top.className = "sub-top";
+            const title = document.createElement("span");
+            title.className = "sub-role";
+            title.textContent = s.swarm_title || s.title || "Untitled";
+            title.title = s.title || "";
 
-      const top = document.createElement("div");
-      top.className = "sub-top";
-      const title = document.createElement("span");
-      title.className = "sub-role";
-      title.textContent = s.swarm_title || s.title || "Untitled";
-      title.title = s.title || "";
+            const badges = document.createElement("div");
+            badges.className = "sub-badges";
+            const modeBadge = document.createElement("span");
+            modeBadge.className = "st-badge";
+            modeBadge.textContent = s.mode === "both" ? "Swarm+Sub" : s.mode === "swarm" ? "Swarm" : "Subagents";
+            badges.append(modeBadge);
 
-      const badges = document.createElement("div");
-      badges.className = "sub-badges";
-      const modeBadge = document.createElement("span");
-      modeBadge.className = "st-badge";
-      modeBadge.textContent = s.mode === "both" ? "Swarm+Sub" : s.mode === "swarm" ? "Swarm" : "Subagents";
-      badges.append(modeBadge);
+            const cntBadge = document.createElement("span");
+            cntBadge.className = `st-badge ${s.active_count > 0 ? "working" : ""}`.trim();
+            cntBadge.textContent = s.active_count > 0 ? omT(`${s.active_count}/${s.total_count} 活跃`, `${s.active_count}/${s.total_count} active`) : omT(`共 ${s.total_count}`, `${s.total_count} total`);
+            badges.append(cntBadge);
 
-      const cntBadge = document.createElement("span");
-      cntBadge.className = `st-badge ${s.active_count > 0 ? "working" : ""}`.trim();
-      cntBadge.textContent = s.active_count > 0 ? omT(`${s.active_count}/${s.total_count} 活跃`, `${s.active_count}/${s.total_count} active`) : omT(`共 ${s.total_count}`, `${s.total_count} total`);
-      badges.append(cntBadge);
+            top.append(title, badges);
+            cardEl.append(top);
 
-      top.append(title, badges);
-      cardEl.append(top);
+            if (Array.isArray(s.preview_roles) && s.preview_roles.length > 0) {
+              const chips = document.createElement("div");
+              chips.className = "role-chips";
+              for (const r of s.preview_roles) {
+                const c = document.createElement("span");
+                c.className = "role-chip";
+                c.textContent = r;
+                chips.append(c);
+              }
+              cardEl.append(chips);
+            }
 
-      if (Array.isArray(s.preview_roles) && s.preview_roles.length > 0) {
-        const chips = document.createElement("div");
-        chips.className = "role-chips";
-        for (const r of s.preview_roles) {
-          const c = document.createElement("span");
-          c.className = "role-chip";
-          c.textContent = r;
-          chips.append(c);
+            const meta = document.createElement("div");
+            meta.className = "sub-meta";
+            const timeEl = document.createElement("span");
+            timeEl.textContent = omT(`更新于 ${formatEpochRelative(s.updated_at)}`, `Updated ${formatEpochRelative(s.updated_at)}`);
+            const inspectHint = document.createElement("span");
+            inspectHint.className = "sub-link";
+            inspectHint.textContent = omT("展开分工 →", "Expand →");
+            meta.append(timeEl, inspectHint);
+            cardEl.append(meta);
+
+            box.append(cardEl);
+          }
         }
-        cardEl.append(chips);
-      }
+      )
+    );
+  }
 
-      const meta = document.createElement("div");
-      meta.className = "sub-meta";
-      const timeEl = document.createElement("span");
-      timeEl.textContent = omT(`更新于 ${formatEpochRelative(s.updated_at)}`, `Updated ${formatEpochRelative(s.updated_at)}`);
-      const inspectHint = document.createElement("span");
-      inspectHint.className = "sub-link";
-      inspectHint.textContent = omT("展开分工 →", "Expand →");
-      meta.append(timeEl, inspectHint);
-      cardEl.append(meta);
+  function createQuotaWindowRow(label, win) {
+    const row = document.createElement("div");
+    row.className = "q-row";
 
-      body.append(cardEl);
+    const top = document.createElement("div");
+    top.className = "q-row-top";
+    const lbl = document.createElement("span");
+    lbl.className = "q-row-label";
+    lbl.textContent = label;
+
+    const pctEl = document.createElement("span");
+    const pct = win && typeof win.remaining_pct === "number" ? win.remaining_pct : null;
+    const sev = severityClass(pct);
+    pctEl.className = `q-row-pct ${sev}`;
+    pctEl.textContent = pct !== null ? `${pct}%` : "--";
+    top.append(lbl, pctEl);
+
+    const track = document.createElement("div");
+    track.className = "bar-track";
+    const fill = document.createElement("div");
+    fill.className = `bar-fill ${sev === "ok" ? "" : sev}`.trim();
+    fill.style.width = `${pct !== null ? pct : 0}%`;
+    track.append(fill);
+
+    const reset = document.createElement("div");
+    reset.className = "reset-text";
+    reset.textContent = win ? formatReset(win.reset_at) : omT("无数据", "No data");
+
+    row.append(top, track, reset);
+    return row;
+  }
+
+  function renderSessionModelCollapsible() {
+    if (!hasAntigravitySession()) return null;
+
+    const status = sessionStatusMeta();
+    const curText = sessionInfo.current_model || sessionInfo.model_override || omT("默认模型", "Default model");
+    const statusBadge = document.createElement("span");
+    statusBadge.className = status.badgeClass;
+    statusBadge.textContent = status.label;
+
+    return createCollapsibleCard(
+      "session_model",
+      omT("当前会话模型", "Session model"),
+      curText,
+      (box) => {
+        const currentLabel = document.createElement("div");
+        currentLabel.className = "model-current";
+        currentLabel.textContent = sessionLoading
+          ? omT("正在读取会话状态…", "Reading session state…")
+          : omT(`当前：${curText}`, `Current: ${curText}`);
+        currentLabel.title = curText;
+        box.append(currentLabel);
+
+        const models = modelsData?.models;
+        if (modelsLoading && (!Array.isArray(models) || models.length === 0)) {
+          const hint = document.createElement("div");
+          hint.className = "model-current";
+          hint.textContent = omT("正在加载可用模型列表…", "Loading available models…");
+          box.append(hint);
+          return;
+        }
+
+        if (!Array.isArray(models) || models.length === 0) {
+          const errHint = document.createElement("div");
+          errHint.className = "model-feedback err";
+          errHint.textContent = modelsData?.error
+            ? omT(`加载模型列表失败：${modelsData.error}`, `Failed to load models: ${modelsData.error}`)
+            : omT("暂无可用模型列表", "No models available");
+          box.append(errHint);
+          return;
+        }
+
+        selectedModelId = resolveInitialModelSelection(models);
+
+        const controls = document.createElement("div");
+        controls.className = "model-controls";
+
+        const select = document.createElement("select");
+        select.className = "model-select";
+        select.setAttribute("aria-label", omT("选择 Antigravity 模型", "Select Antigravity model"));
+        select.disabled = switching;
+
+        const groups = new Map();
+        for (const m of models) {
+          const g = m.group || "Other";
+          if (!groups.has(g)) groups.set(g, []);
+          groups.get(g).push(m);
+        }
+        for (const [groupName, items] of groups.entries()) {
+          const optgroup = document.createElement("optgroup");
+          optgroup.label = groupName;
+          for (const item of items) {
+            const opt = document.createElement("option");
+            opt.value = item.id;
+            opt.textContent = item.display_name;
+            if (item.id === selectedModelId) opt.selected = true;
+            optgroup.append(opt);
+          }
+          select.append(optgroup);
+        }
+        select.addEventListener("change", (e) => {
+          selectedModelId = e.target.value;
+          switchNotice = null;
+        });
+
+        const switchBtn = document.createElement("button");
+        switchBtn.type = "button";
+        switchBtn.className = "btn btn-primary";
+        switchBtn.disabled = switching || !selectedModelId || Boolean(sessionInfo.live && sessionInfo.busy);
+        switchBtn.textContent = switching ? omT("切换中…", "Switching…") : omT("切换", "Switch");
+        if (sessionInfo.live && sessionInfo.busy) {
+          switchBtn.title = omT("会话正在生成回复，完成后可切换", "Session is generating a reply; switch after it finishes");
+        }
+        switchBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          submitModelSwitch();
+        });
+
+        controls.append(select, switchBtn);
+        box.append(controls);
+
+        if (switchNotice) {
+          const fb = document.createElement("div");
+          fb.className = switchNotice.ok ? "model-feedback" : "model-feedback err";
+          fb.textContent = switchNotice.text;
+          box.append(fb);
+        } else if (sessionInfo.live && sessionInfo.busy) {
+          const fb = document.createElement("div");
+          fb.className = "model-current";
+          fb.textContent = omT("回复生成中，请等待本轮完成后再切换", "A reply is being generated; wait for this turn to finish before switching");
+          box.append(fb);
+        } else if (!sessionInfo.live) {
+          const fb = document.createElement("div");
+          fb.className = "model-current";
+          fb.textContent = omT("会话当前休眠，切换将保存并在下次唤醒时生效", "Session is asleep; the switch will be saved and applied on next wake");
+          box.append(fb);
+        }
+      },
+      { rightEl: statusBadge }
+    );
+  }
+
+  function renderQuotaCollapsible() {
+    const qDot = document.createElement("span");
+    const sev = quotaData?.ok ? worstQuotaSeverity(quotaData.pools) : "muted";
+    qDot.className = `dot ${sev}`.trim();
+    const qSum = quotaData?.ok
+      ? buildQuotaSummary(quotaData.pools).text
+      : (quotaLoading ? omT("正在查询…", "Fetching…") : omT("配额未获取", "Unavailable"));
+
+    return createCollapsibleCard(
+      "remaining_quota",
+      omT("剩余配额", "Remaining quota"),
+      qSum,
+      (box) => {
+        if (quotaData?.error) {
+          const banner = document.createElement("div");
+          banner.className = quotaData.ok ? "banner" : "banner err";
+          banner.textContent = quotaData.ok
+            ? omT(`后台刷新失败，显示缓存数据（${quotaData.error}）`, `Background refresh failed; showing cached data (${quotaData.error})`)
+            : omT(`获取配额失败：${quotaData.error}`, `Failed to fetch quota: ${quotaData.error}`);
+          box.append(banner);
+        } else if (quotaData?.stale) {
+          const banner = document.createElement("div");
+          banner.className = "banner";
+          banner.textContent = omT("正在后台更新最新配额…", "Updating latest quota in the background…");
+          box.append(banner);
+        }
+
+        if (quotaData && Array.isArray(quotaData.pools) && quotaData.pools.length > 0) {
+          const poolsEl = document.createElement("div");
+          poolsEl.className = "pools";
+          for (const pool of quotaData.pools) {
+            const poolCard = document.createElement("div");
+            poolCard.className = "pool";
+            const pHeader = document.createElement("div");
+            pHeader.className = "pool-name";
+            pHeader.textContent = pool.name || pool.short_name || pool.id;
+            poolCard.append(pHeader);
+            poolCard.append(createQuotaWindowRow(omT("5 小时剩余", "5-hour remaining"), pool.five_hour));
+            poolCard.append(createQuotaWindowRow(omT("周剩余", "Weekly remaining"), pool.weekly));
+            poolsEl.append(poolCard);
+          }
+          box.append(poolsEl);
+        } else {
+          const empty = document.createElement("div");
+          empty.className = "empty";
+          empty.textContent = quotaLoading ? omT("正在查询 agy /quota…", "Querying agy /quota…") : omT("暂无可用配额数据", "No quota data available");
+          box.append(empty);
+        }
+
+        const qMeta = document.createElement("div");
+        qMeta.className = "subtitle";
+        qMeta.textContent = quotaLoading
+          ? omT("正在刷新配额…", "Refreshing quota…")
+          : formatRelativeUpdate(quotaData?.fetched_at);
+        box.append(qMeta);
+      },
+      { leadingEl: qDot }
+    );
+  }
+
+  function renderBottomQuotaAndModelDock() {
+    const dock = document.createElement("div");
+    dock.className = "drawer-bottom-dock";
+
+    const busy = quotaLoading || sessionLoading || modelsLoading;
+    const refBtn = document.createElement("button");
+    refBtn.type = "button";
+    refBtn.className = "btn btn-xs";
+    refBtn.disabled = busy;
+    const iconSpan = document.createElement("span");
+    iconSpan.textContent = "↻";
+    if (busy) iconSpan.className = "spin";
+    refBtn.append(iconSpan);
+    refBtn.title = omT("刷新配额与模型", "Refresh quota & models");
+    refBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fetchQuota(true);
+      if (currentSessionId) fetchSessionInfo(currentSessionId);
+      if (hasAntigravitySession()) fetchModels(true);
+    });
+
+    const leadDot = document.createElement("span");
+    const sev = quotaData?.ok ? worstQuotaSeverity(quotaData.pools) : "muted";
+    leadDot.className = `dot ${sev}`.trim();
+
+    const summaryParts = [];
+    if (quotaData?.ok) {
+      summaryParts.push(buildQuotaSummary(quotaData.pools).text);
+    } else if (quotaLoading) {
+      summaryParts.push(omT("配额加载中…", "Loading quota…"));
     }
+    if (hasAntigravitySession()) {
+      const mName = sessionInfo.current_model || sessionInfo.model_override;
+      if (mName) summaryParts.push(mName);
+    }
+
+    const outerCard = createCollapsibleCard(
+      "bottom_quota_model",
+      omT("配额与模型", "Quota & Model"),
+      summaryParts.join(" · "),
+      (box) => {
+        const scrollWrap = document.createElement("div");
+        scrollWrap.className = "bottom-dock-scroll";
+        const modelCard = renderSessionModelCollapsible();
+        if (modelCard) {
+          scrollWrap.append(modelCard);
+        }
+        scrollWrap.append(renderQuotaCollapsible());
+        box.append(scrollWrap);
+      },
+      { leadingEl: leadDot, rightEl: refBtn }
+    );
+    dock.append(outerCard);
+    return dock;
   }
 
   function renderDrawer() {
@@ -2832,6 +3476,8 @@ SWARM_WIDGET_JS = r"""(() => {
 
     const prevBody = drawer.querySelector(".drawer-body");
     const prevScroll = prevBody ? prevBody.scrollTop : 0;
+    const prevDockScroll = drawer.querySelector(".bottom-dock-scroll");
+    const prevDockTop = prevDockScroll ? prevDockScroll.scrollTop : 0;
 
     drawer.textContent = "";
 
@@ -2862,7 +3508,7 @@ SWARM_WIDGET_JS = r"""(() => {
     titleCol.className = "title-col";
     const title = document.createElement("div");
     title.className = "title";
-    title.textContent = omT("Swarm · 子代理分工", "Swarm · Subagents");
+    title.textContent = omT("AGY 控制台", "AGY Panel");
     const sub = document.createElement("div");
     sub.className = "subtitle";
     sub.textContent = swarmLoading
@@ -2899,12 +3545,17 @@ SWARM_WIDGET_JS = r"""(() => {
     refBtn.className = "btn";
     refBtn.disabled = swarmLoading;
     refBtn.textContent = swarmLoading ? "↻" : omT("刷新", "Refresh");
-    refBtn.addEventListener("click", () => fetchSwarm(true));
+    refBtn.addEventListener("click", () => {
+      fetchSwarm(true);
+      fetchQuota(true);
+      if (currentSessionId) fetchSessionInfo(currentSessionId);
+      if (hasAntigravitySession()) fetchModels(true);
+    });
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn btn-icon";
-    closeBtn.setAttribute("aria-label", omT("关闭 Swarm 面板", "Close Swarm panel"));
+    closeBtn.setAttribute("aria-label", omT("关闭 AGY 面板", "Close AGY panel"));
     closeBtn.textContent = "×";
     closeBtn.addEventListener("click", () => setSwarmOpen(false));
 
@@ -2960,11 +3611,12 @@ SWARM_WIDGET_JS = r"""(() => {
     }
 
     drawer.append(body);
+    drawer.append(renderBottomQuotaAndModelDock());
 
     const foot = document.createElement("div");
     foot.className = "drawer-foot";
     const hint = document.createElement("span");
-    hint.textContent = omT("展开时每 5 秒自动同步 · 可沿右侧边缘上下拖动标签", "Syncs every 5 s while open · drag right-edge tab vertically");
+    hint.textContent = omT("展开时每 5 秒同步 · 可拖动右侧标签", "Syncs every 5 s while open · drag right-edge tab");
     foot.append(hint);
     if (swarmTabY !== null) {
       const resetBtn = document.createElement("button");
@@ -2983,6 +3635,10 @@ SWARM_WIDGET_JS = r"""(() => {
 
     if (prevScroll > 0) {
       body.scrollTop = prevScroll;
+    }
+    if (prevDockTop > 0) {
+      const newDockScroll = drawer.querySelector(".bottom-dock-scroll");
+      if (newDockScroll) newDockScroll.scrollTop = prevDockTop;
     }
   }
 
@@ -3008,6 +3664,15 @@ SWARM_WIDGET_JS = r"""(() => {
     renderOrgModal();
     if (swarmOpen) {
       fetchSwarm(true);
+      if (!quotaData || Date.now() - quotaLastFetchMs > QUOTA_POLL_MS) {
+        fetchQuota(false);
+      }
+      if (currentSessionId) {
+        fetchSessionInfo(currentSessionId);
+      }
+      if (hasAntigravitySession()) {
+        fetchModels(false);
+      }
     }
   }
 
@@ -3029,9 +3694,12 @@ SWARM_WIDGET_JS = r"""(() => {
       });
       if (resp.status === 401 || resp.status === 403) {
         authBlocked = true;
+        blockedPath = location.pathname;
         renderTab();
         return;
       }
+      authBlocked = false;
+      blockedPath = null;
       const body = await resp.json();
       swarmData = body;
       swarmLastFetchMs = Date.now();
@@ -3053,6 +3721,185 @@ SWARM_WIDGET_JS = r"""(() => {
         renderDrawer();
         renderOrgModal();
       }
+    }
+  }
+
+  async function fetchQuota(forceRefresh) {
+    if (isAuthRoute()) {
+      renderTab();
+      return;
+    }
+    if (authBlocked && blockedPath === location.pathname && !forceRefresh) return;
+    if (quotaLoading && !forceRefresh) return;
+
+    quotaLoading = true;
+    renderTab();
+    if (swarmOpen && !drawerResizeDrag) renderDrawer();
+    try {
+      const url = forceRefresh ? `${QUOTA_URL}?refresh=1` : QUOTA_URL;
+      const resp = await fetch(url, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (resp.status === 401 || resp.status === 403) {
+        authBlocked = true;
+        blockedPath = location.pathname;
+        renderTab();
+        return;
+      }
+      authBlocked = false;
+      blockedPath = null;
+      const body = await resp.json();
+      quotaData = body;
+      quotaLastFetchMs = Date.now();
+    } catch (err) {
+      if (!quotaData) {
+        quotaData = {
+          ok: false,
+          error: err instanceof Error ? err.message : omT("网络请求失败", "Network request failed"),
+          pools: [],
+          fetched_at: new Date().toISOString(),
+        };
+      }
+    } finally {
+      quotaLoading = false;
+      renderTab();
+      if (swarmOpen && !drawerResizeDrag) renderDrawer();
+    }
+  }
+
+  async function fetchModels(forceRefresh) {
+    if (isAuthRoute() || authBlocked) return;
+    if (!forceRefresh && modelsData && modelsData.ok && Date.now() - modelsFetchMs < MODELS_TTL_MS) {
+      return;
+    }
+    if (modelsLoading && !forceRefresh) return;
+    modelsLoading = true;
+    if (swarmOpen && !drawerResizeDrag) renderDrawer();
+    try {
+      const url = forceRefresh ? `${MODELS_URL}?refresh=1` : MODELS_URL;
+      const resp = await fetch(url, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (resp.status === 401 || resp.status === 403) {
+        authBlocked = true;
+        blockedPath = location.pathname;
+        renderTab();
+        return;
+      }
+      const body = await resp.json();
+      modelsData = body;
+      modelsFetchMs = Date.now();
+    } catch (err) {
+      if (!modelsData) {
+        modelsData = {
+          ok: false,
+          error: err instanceof Error ? err.message : omT("加载模型失败", "Failed to load models"),
+          models: [],
+        };
+      }
+    } finally {
+      modelsLoading = false;
+      if (swarmOpen && !drawerResizeDrag) renderDrawer();
+    }
+  }
+
+  async function fetchSessionInfo(sessionId) {
+    if (!sessionId || isAuthRoute() || authBlocked) return;
+    sessionLoading = true;
+    if (swarmOpen && !drawerResizeDrag) renderDrawer();
+    try {
+      const resp = await fetch(
+        `${SESSION_URL_PREFIX}/${encodeURIComponent(sessionId)}`,
+        {
+          credentials: "same-origin",
+          cache: "no-store",
+        }
+      );
+      if (resp.status === 401) {
+        authBlocked = true;
+        blockedPath = location.pathname;
+        renderTab();
+        return;
+      }
+      if (!resp.ok) {
+        if (currentSessionId === sessionId) {
+          sessionInfo = null;
+        }
+        return;
+      }
+      const body = await resp.json();
+      if (currentSessionId !== sessionId) return;
+      sessionInfo = body;
+      if (body.current_model_id) {
+        selectedModelId = body.current_model_id;
+      }
+      if (body.is_antigravity) {
+        fetchModels(false);
+      }
+    } catch {
+      // Ignore transient probe failures.
+    } finally {
+      sessionLoading = false;
+      renderTab();
+      if (swarmOpen && !drawerResizeDrag) renderDrawer();
+    }
+  }
+
+  async function submitModelSwitch() {
+    if (!currentSessionId || !selectedModelId || switching) return;
+    const targetSessionId = currentSessionId;
+    const targetModelId = selectedModelId;
+    switching = true;
+    switchNotice = null;
+    if (swarmOpen && !drawerResizeDrag) renderDrawer();
+    try {
+      const resp = await fetch(
+        `${SESSION_URL_PREFIX}/${encodeURIComponent(targetSessionId)}/model`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: targetModelId }),
+        }
+      );
+      const body = await resp.json().catch(() => ({}));
+      if (currentSessionId !== targetSessionId) return;
+      if (!resp.ok || body.ok === false) {
+        const msg = body.error || body.detail || omT(`切换失败 (HTTP ${resp.status})`, `Switch failed (HTTP ${resp.status})`);
+        switchNotice = { ok: false, text: msg };
+      } else {
+        const displayName = body.display_name || targetModelId;
+        sessionInfo = {
+          ...(sessionInfo || {}),
+          is_antigravity: true,
+          current_model: displayName,
+          current_model_id: targetModelId,
+          model_override: targetModelId,
+          reported_model: body.mode === "live" ? displayName : sessionInfo?.reported_model,
+        };
+        selectedModelId = targetModelId;
+        switchNotice = {
+          ok: true,
+          text: body.detail || omT(`已切换到 ${displayName}`, `Switched to ${displayName}`),
+        };
+        setTimeout(() => {
+          if (currentSessionId === targetSessionId) {
+            fetchSessionInfo(targetSessionId);
+          }
+        }, 800);
+      }
+    } catch (err) {
+      switchNotice = {
+        ok: false,
+        text: err instanceof Error ? err.message : omT("网络请求失败", "Network request failed"),
+      };
+    } finally {
+      switching = false;
+      renderTab();
+      if (swarmOpen && !drawerResizeDrag) renderDrawer();
     }
   }
 
@@ -3158,6 +4005,12 @@ SWARM_WIDGET_JS = r"""(() => {
       if (swarmOpen && swarmAutoRefresh) {
         fetchSwarm(false);
       }
+      if (Date.now() - quotaLastFetchMs >= QUOTA_POLL_MS) {
+        fetchQuota(false);
+      }
+      if (swarmOpen && currentSessionId) {
+        fetchSessionInfo(currentSessionId);
+      }
     }
   });
 
@@ -3171,6 +4024,9 @@ SWARM_WIDGET_JS = r"""(() => {
       selectedOrgNodeId = null;
       orgModalOpen = false;
       orgModalFullscreen = false;
+      sessionInfo = null;
+      selectedModelId = "";
+      switchNotice = null;
       if (currentSessionId) {
         swarmScope = "session";
       } else if (swarmScope === "session") {
@@ -3178,13 +4034,19 @@ SWARM_WIDGET_JS = r"""(() => {
       }
       if (!isAuthRoute() && !authBlocked) {
         fetchSwarm(true);
+        if (currentSessionId) {
+          fetchSessionInfo(currentSessionId);
+        }
       }
     }
     if (cur !== lastHref) {
       lastHref = cur;
-      if (!isAuthRoute() && authBlocked) {
+      if (!isAuthRoute() && authBlocked && blockedPath !== location.pathname) {
         authBlocked = false;
+        blockedPath = null;
         fetchSwarm(true);
+        fetchQuota(false);
+        if (currentSessionId) fetchSessionInfo(currentSessionId);
       } else {
         renderTab();
         if (swarmOpen) {
@@ -3192,6 +4054,9 @@ SWARM_WIDGET_JS = r"""(() => {
           renderOrgModal();
         }
       }
+    } else if (sessionChanged) {
+      renderTab();
+      if (swarmOpen) renderDrawer();
     }
   }
 
@@ -3217,13 +4082,26 @@ SWARM_WIDGET_JS = r"""(() => {
     } else if (!swarmOpen && currentSessionId && Date.now() - swarmLastFetchMs >= SWARM_BG_POLL_MS) {
       fetchSwarm(false);
     }
+    if (Date.now() - quotaLastFetchMs >= QUOTA_POLL_MS) {
+      fetchQuota(false);
+    }
   }, SWARM_OPEN_POLL_MS);
+
+  setInterval(() => {
+    if (swarmOpen && !drawerResizeDrag) {
+      renderDrawer();
+    }
+  }, TICK_INTERVAL_MS);
 
   function init() {
     mountHosts();
     renderTab();
-    if (!isAuthRoute() && currentSessionId) {
-      fetchSwarm(false);
+    if (!isAuthRoute()) {
+      fetchQuota(false);
+      if (currentSessionId) {
+        fetchSwarm(false);
+        fetchSessionInfo(currentSessionId);
+      }
     }
   }
 
@@ -3235,5 +4113,10 @@ SWARM_WIDGET_JS = r"""(() => {
 })();
 """
 
-SWARM_WIDGET_BYTES = SWARM_WIDGET_JS.encode("utf-8")
-SWARM_WIDGET_ETAG = f'"{hashlib.sha256(SWARM_WIDGET_BYTES).hexdigest()}"'
+PANEL_WIDGET_BYTES = PANEL_WIDGET_JS.encode("utf-8")
+PANEL_WIDGET_ETAG = f'"{hashlib.sha256(PANEL_WIDGET_BYTES).hexdigest()}"'
+
+
+def get_widget_js() -> str:
+    """Return the unified Shadow DOM AGY widget JavaScript source."""
+    return PANEL_WIDGET_JS

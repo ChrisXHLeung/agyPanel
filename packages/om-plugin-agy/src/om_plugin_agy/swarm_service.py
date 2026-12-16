@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextvars
 import hashlib
 import json
 import os
@@ -12,30 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# --- UI language (follows the browser/OS language via Accept-Language) ---
-_UI_LANG_ZH: contextvars.ContextVar[bool] = contextvars.ContextVar("om_agy_ui_lang_zh", default=False)
-
-
-def _accept_language_is_zh(header: str | None) -> bool:
-    """Return True when the primary Accept-Language tag is Chinese (``zh*``)."""
-    if not header:
-        return False
-    first = header.split(",", 1)[0].split(";", 1)[0].strip().lower()
-    return first.startswith("zh")
-
-
-def _set_ui_lang(request: Any) -> None:
-    """Bind the request's preferred UI language for ``_tr`` in this context."""
-    try:
-        header = request.headers.get("accept-language")
-    except Exception:
-        header = None
-    _UI_LANG_ZH.set(_accept_language_is_zh(header))
-
-
-def _tr(zh: str, en: str) -> str:
-    """Pick the Chinese or English message for the current request (English by default)."""
-    return zh if _UI_LANG_ZH.get() else en
+from .quota_service import _UI_LANG_ZH, _accept_language_is_zh, _set_ui_lang, _tr
 
 _MAX_TREE_DEPTH = 4
 _MAX_TREE_CHILDREN = 100

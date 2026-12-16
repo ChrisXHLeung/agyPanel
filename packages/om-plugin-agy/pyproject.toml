@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "om-plugin-agy-quota"
-version = "0.1.1"
-description = "AGY CLI 5-hour & weekly quota endpoint and floating dock widget plugin for Omnigent"
+name = "om-plugin-agy"
+version = "0.3.0"
+description = "Unified Antigravity (AGY) plugin for Omnigent: Swarm & Subagent workflow/org-chart panel, live session model switcher, and 5-hour/weekly quota monitor."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-om-plugin-agy-quota = "om_plugin_agy_quota.cli:main"
+om-plugin-agy = "om_plugin_agy.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

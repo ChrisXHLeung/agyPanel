@@ -17,7 +17,7 @@ SRC_ROOT = PACKAGE_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from om_plugin_agy_swarm_panel import routes, service  # noqa: E402
+from om_plugin_agy import routes, swarm_service as service  # noqa: E402
 
 
 @dataclass

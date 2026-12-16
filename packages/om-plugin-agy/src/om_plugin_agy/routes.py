@@ -1,4 +1,4 @@
-"""FastAPI routes for the AGY model switcher plugin."""
+"""FastAPI routes for the unified AGY plugin (Swarm, Model Switcher, Quota, and Widget)."""
 
 from __future__ import annotations
 
@@ -10,34 +10,25 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import service as _service
-from .service import (
+from . import quota_service as _qsvc
+from . import swarm_service as _ssvc
+from .quota_service import (
     _MODEL_ID_RE,
     AgyModelsService,
+    AgyQuotaService,
     AgySessionBusyError,
     _is_antigravity_conversation,
     _match_model_entry,
     _set_ui_lang,
     _tr,
     _user_can_access_conversation,
+    _utc_now_iso,
 )
-from .widget import MODEL_SWITCHER_WIDGET_BYTES, MODEL_SWITCHER_WIDGET_ETAG
-
-
-def _require_user(request: Request, auth_provider: Any) -> str | None:
-    """Delegate auth enforcement to omnigent when available, else fail closed."""
-    _set_ui_lang(request)
-    try:
-        from omnigent.server.routes._auth_helpers import require_user as _omnigent_require_user
-
-        return _omnigent_require_user(request, auth_provider)
-    except ImportError:
-        if auth_provider is None:
-            return None
-        user_id = auth_provider.get_user_id(request)
-        if user_id is None:
-            raise HTTPException(status_code=401, detail="Authentication required")
-        return user_id
+from .swarm_service import (
+    build_global_swarm_overview,
+    load_session_swarm_payload,
+)
+from .widget import PANEL_WIDGET_BYTES, PANEL_WIDGET_ETAG
 
 
 def _etag_matches(header: str | None, etag: str) -> bool:
@@ -47,15 +38,28 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return any(item in {etag, "*"} for item in candidates)
 
 
+def _require_user(request: Request, auth_provider: Any) -> str | None:
+    """Enforce authentication via *auth_provider*, failing closed with 401."""
+    _set_ui_lang(request)
+    if auth_provider is None:
+        return None
+    user_id = auth_provider.get_user_id(request)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user_id
+
+
 def register_routes(
     router: APIRouter,
     *,
     auth_provider: Any = None,
     conversation_store: Any = None,
+    quota_service: AgyQuotaService | None = None,
     models_service: AgyModelsService | None = None,
     model_injector: Callable[[Path, str], None] | None = None,
 ) -> None:
-    """Attach AGY model catalog, session inspection, switch, and widget routes."""
+    """Attach AGY quota, model switcher, swarm inspection, and unified widget routes."""
+    q_service = quota_service or AgyQuotaService()
     catalog_service = models_service or AgyModelsService()
     switch_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
 
@@ -67,6 +71,19 @@ def register_routes(
             switch_locks[session_id] = (loop, lock)
             return lock
         return entry[1]
+
+    @router.get("/usage/quota")
+    async def get_usage_quota(
+        request: Request,
+        refresh: bool = Query(default=False),
+    ) -> JSONResponse:
+        """Return cached or freshly fetched AGY 5-hour and weekly quota pools."""
+        _require_user(request, auth_provider)
+        payload = await q_service.get_quota(refresh=refresh)
+        return JSONResponse(
+            content=payload,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.get("/usage/agy-models")
     async def get_agy_models(
@@ -115,7 +132,7 @@ def register_routes(
                 headers={"Cache-Control": "no-store"},
             )
 
-        tmux_state = await asyncio.to_thread(_service._inspect_agy_session_tmux, conv)
+        tmux_state = await asyncio.to_thread(_qsvc._inspect_agy_session_tmux, conv)
         cached_models = catalog_service.peek_cached_models()
         if not cached_models:
             catalog_res = await catalog_service.get_models()
@@ -215,7 +232,7 @@ def register_routes(
         display_name = matched["display_name"]
 
         async with _session_switch_lock(session_id):
-            tmux_state = await asyncio.to_thread(_service._inspect_agy_session_tmux, conv)
+            tmux_state = await asyncio.to_thread(_qsvc._inspect_agy_session_tmux, conv)
             if tmux_state["live"]:
                 if tmux_state["busy"]:
                     return JSONResponse(
@@ -232,7 +249,7 @@ def register_routes(
                         )
                     else:
                         await asyncio.to_thread(
-                            _service.inject_agy_model_command,
+                            _qsvc.inject_agy_model_command,
                             tmux_state["bridge_dir"],
                             model_id=canonical_id,
                         )
@@ -280,18 +297,90 @@ def register_routes(
                 headers={"Cache-Control": "no-store"},
             )
 
-    @router.get("/usage/om-agy-model-switcher.js", response_model=None)
-    async def get_model_switcher_widget(request: Request) -> Response:
-        """Serve the standalone Antigravity model switcher dock widget script."""
+    @router.get("/usage/swarm")
+    async def get_usage_swarm(
+        request: Request,
+        session_id: str | None = Query(default=None),
+        scope: str = Query(default="session"),
+    ) -> JSONResponse:
+        """Return Native Swarm and/or Subagent division-of-labor, org_chart, and workflow data."""
+        user_id = _require_user(request, auth_provider)
+        if conversation_store is None:
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "scope": scope,
+                    "fetched_at": _utc_now_iso(),
+                    "has_data": False,
+                    "active_count": 0,
+                    "total_count": 0,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+        if scope == "global" or not session_id:
+            sessions = await asyncio.to_thread(
+                build_global_swarm_overview, conversation_store, user_id
+            )
+            total_active = sum(int(s.get("active_count", 0)) for s in sessions)
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "scope": "global",
+                    "fetched_at": _utc_now_iso(),
+                    "has_data": len(sessions) > 0,
+                    "active_count": total_active,
+                    "total_count": len(sessions),
+                    "sessions": sessions,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        if conv is None:
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "scope": "session",
+                    "session_id": session_id,
+                    "fetched_at": _utc_now_iso(),
+                    "has_data": False,
+                    "active_count": 0,
+                    "total_count": 0,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+        allowed = await asyncio.to_thread(
+            _ssvc._user_can_access_conversation, conversation_store, conv, user_id
+        )
+        if not allowed:
+            return JSONResponse(
+                status_code=403,
+                content={"ok": False, "error": _tr("无权查看该会话的子代理信息", "You are not allowed to view subagents of this session")},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        payload = await asyncio.to_thread(
+            load_session_swarm_payload, conversation_store, conv, session_id
+        )
+        return JSONResponse(
+            content=payload,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/usage/om-agy-panel.js", response_model=None)
+    async def get_om_agy_panel_js(request: Request) -> Response:
+        """Serve the unified Shadow DOM AGY panel widget script."""
         headers = {
             "Cache-Control": "no-cache",
-            "ETag": MODEL_SWITCHER_WIDGET_ETAG,
+            "ETag": PANEL_WIDGET_ETAG,
             "X-Content-Type-Options": "nosniff",
         }
-        if _etag_matches(request.headers.get("if-none-match"), MODEL_SWITCHER_WIDGET_ETAG):
+        if _etag_matches(request.headers.get("if-none-match"), PANEL_WIDGET_ETAG):
             return Response(status_code=304, headers=headers)
         return Response(
-            content=MODEL_SWITCHER_WIDGET_BYTES,
+            content=PANEL_WIDGET_BYTES,
             media_type="application/javascript; charset=utf-8",
             headers=headers,
         )
