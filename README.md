@@ -8,7 +8,7 @@ Unified Antigravity (AGY) plugin ([`agyPanel`](https://github.com/ChrisXHLeung/a
 
 | Package | Version | What it does | API routes / frontend module | CLI command |
 | --- | --- | --- | --- | --- |
-| `agyPanel` | `0.4.0` | Unified Antigravity panel:<br>• **Swarm & Workflow drawer** via one right-edge draggable `agyPanel` tab (resizable left edge, no bottom-left floating dock)<br>• **Pop-out SVG Org Chart modal** (`.org-modal`, `Full ⛶`, zoom/pan, handoffs, node inspector, two-step `Esc`)<br>• **Quota & Model Switching dock** inside a collapsible card at the bottom of the drawer (5-hour/weekly quota bars + live `tmux` or asleep `model_override` switching)<br>• **Every drawer section individually collapsible** (`localStorage` persisted) | `GET /v1/usage/quota`<br>`GET /v1/usage/agy-models`<br>`GET /v1/usage/agy-session/{session_id}`<br>`POST /v1/usage/agy-session/{session_id}/model`<br>`GET /v1/usage/swarm`<br>`GET /v1/usage/agypanel.js` | `agyPanel` (alias: `agypanel`) |
+| `agyPanel` | `0.4.1` | Unified Antigravity panel:<br>• **Swarm & Workflow drawer** via one right-edge draggable `agyPanel` tab (resizable left edge, no bottom-left floating dock)<br>• **Pop-out SVG Org Chart modal** (`.org-modal`, `Full ⛶`, zoom/pan, handoffs, node inspector + inline transcript log viewer, two-step `Esc`)<br>• **Quota & Model Switching dock** inside a collapsible card at the bottom of the drawer (5-hour/weekly quota bars + live `tmux` or asleep `model_override` switching)<br>• **Every drawer section individually collapsible** (`localStorage` persisted) | `GET /v1/usage/quota`<br>`GET /v1/usage/agy-models`<br>`GET /v1/usage/agy-session/{session_id}`<br>`POST /v1/usage/agy-session/{session_id}/model`<br>`GET /v1/usage/swarm`<br>`GET /v1/usage/swarm/transcript`<br>`GET /v1/usage/agypanel.js` | `agyPanel` (alias: `agypanel`) |
 
 > Requirements: Python `>= 3.12` and `fastapi >= 0.110` (the Omnigent runtime environment already provides both).
 
@@ -30,7 +30,7 @@ Build artifacts are committed under `dist/` and can be installed directly with `
 
 | Package | Wheel (`.whl`) | Source archive (`.tar.gz`) |
 | --- | --- | --- |
-| `agyPanel` | https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/agypanel-0.4.0-py3-none-any.whl | https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/agypanel-0.4.0.tar.gz |
+| `agyPanel` | https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/agypanel-0.4.1-py3-none-any.whl | https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/agypanel-0.4.1.tar.gz |
 
 ---
 
@@ -51,14 +51,14 @@ OMNIGENT_BIN="$HOME/.local/share/uv/tools/omnigent/bin"
 
 ```bash
 uv pip install --python /path/to/omnigent/bin/python \
-  https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/agypanel-0.4.0-py3-none-any.whl
+  https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/agypanel-0.4.1-py3-none-any.whl
 ```
 
 #### With `pip install`
 
 ```bash
 /path/to/omnigent/bin/python -m pip install \
-  https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/agypanel-0.4.0-py3-none-any.whl
+  https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/agypanel-0.4.1-py3-none-any.whl
 ```
 
 ### 3. Option B: install directly from Git

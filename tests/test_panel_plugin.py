@@ -426,7 +426,7 @@ let nextSwarmPayload = {
       { id: "coordinator", parent_id: null, name: "Coordinator", subtitle: "Lead", kind: "coordinator", status: "working", completed_work: false, task: "Orchestrate parallel frontend and backend tasks across the swarm", activity: "Running", model: "Neon", unread: 0, step_count: 5, session_id: "sess-root" },
       { id: "frontend", parent_id: "coordinator", name: "frontend", subtitle: "worker", kind: "worker", status: "working", completed_work: false, task: "Build auto-fit SVG org chart with wrapped task lines", activity: "Editing SVG", model: "Neon", unread: 2, step_count: 2, session_id: "sess-fe" },
       { id: "backend", parent_id: "coordinator", name: "backend", subtitle: "worker", kind: "worker", status: "killed", completed_work: true, task: "Fix completed_work and unread flags in service", activity: "Done", model: "Neon", unread: 5, step_count: 4, session_id: "sess-be" },
-      { id: "aborted", parent_id: "coordinator", name: "aborted", subtitle: "worker", kind: "worker", status: "killed", completed_work: false, task: "Cancelled exploratory task", activity: "Stopped", model: "Neon", unread: 4, step_count: 1, session_id: null },
+      { id: "aborted", parent_id: "coordinator", name: "aborted", subtitle: "worker", kind: "worker", status: "killed", completed_work: false, task: "Cancelled exploratory task", activity: "Stopped", model: "Neon", unread: 4, step_count: 1, session_id: null, swarm_member: "aborted", has_transcript: true },
     ],
     edges: [
       { from: "coordinator", to: "frontend", kind: "hierarchy" },
@@ -543,6 +543,19 @@ const sandbox = {
       };
     }
     if (u.includes("/v1/usage/agy-session/sess-root")) return { status: 200, ok: true, json: async () => sessionInfoPayload };
+    if (u.includes("/v1/usage/swarm/transcript")) {
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          ok: true,
+          session_id: "sess-root",
+          member: { name: "aborted", status: "killed" },
+          total_lines: 1,
+          entries: [{ step_index: 7, type: "PLANNER_RESPONSE", model: "Neon", created_at: "2026-12-16T06:00:00Z", tools: ["read_board"], text: "Watched board updates" }],
+        }),
+      };
+    }
     if (u.includes("/v1/usage/swarm")) return { status: 200, ok: true, json: async () => nextSwarmPayload };
     return { status: 404, ok: false, json: async () => ({ error: "not found" }) };
   },
@@ -622,6 +635,17 @@ sandbox.window.dispatchEvent = (evt, payload) => {
   const beNode = findAll(orgModal, ".org-node")[2];
   assert(beNode.textContent.includes("✓ Done"), "Completed killed worker shows Done");
   assert(!beNode.textContent.includes("5 unread"), "Killed worker omits unread");
+
+  // Selecting native swarm worker without Omnigent session_id offers inline View log button
+  const abortedNode = findAll(orgModal, ".org-node")[3];
+  abortedNode.dispatchEvent("click");
+  const logBtn = findOne(orgModal, ".org-log-btn");
+  assert(logBtn && logBtn.textContent.includes("View log"), "Native worker without Omnigent session should offer View log");
+  assert.strictEqual(findOne(orgModal, ".sub-link"), null, "Should not render broken View session link when session_id is null");
+  logBtn.dispatchEvent("click");
+  await new Promise((r) => setTimeout(r, 30));
+  const transcriptBox = findOne(orgModal, ".org-transcript");
+  assert(transcriptBox && transcriptBox.textContent.includes("Watched board updates"), "Clicking View log should render inline transcript steps");
 
   documentMock.dispatchEvent("keydown", { key: "Escape" });
   assert(!orgModal.classList.contains("open"), "First Escape closes org modal only");

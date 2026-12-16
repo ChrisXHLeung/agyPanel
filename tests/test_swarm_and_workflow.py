@@ -53,9 +53,11 @@ class _FakeStore:
         self,
         convs: list[_FakeConv],
         items_by_conv: dict[str, list[dict[str, object]]] | None = None,
+        accessible: dict[str, set[str]] | None = None,
     ) -> None:
         self._convs = {c.id: c for c in convs}
         self._items = items_by_conv or {}
+        self._accessible = accessible
 
     def get_conversation(self, cid: str) -> _FakeConv | None:
         return self._convs.get(cid)
@@ -67,7 +69,12 @@ class _FakeStore:
         return None
 
     def list_conversations(self, **kwargs: object) -> _FakePage:
-        return _FakePage(data=list(self._convs.values()))
+        convs = list(self._convs.values())
+        acc = kwargs.get("accessible_by")
+        if acc is not None and self._accessible is not None:
+            allowed = self._accessible.get(str(acc), set())
+            convs = [c for c in convs if c.id in allowed]
+        return _FakePage(data=convs)
 
     def list_child_conversation_ids_by_parent(self, parent_ids: list[str]) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {pid: [] for pid in parent_ids}
@@ -716,6 +723,136 @@ class OrgChartAndWorkflowTests(unittest.TestCase):
                 self.assertEqual(none_payload["mode"], "none")
                 self.assertIsNone(none_payload["org_chart"])
                 self.assertIsNone(none_payload["workflow"])
+
+    def test_native_swarm_session_mapping_and_transcript_route(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            brain = fake_home / ".gemini" / "antigravity-cli" / "brain"
+            coord_cid = "agy-coord-uuid-999"
+            monitor_cid = "agy-monitor-uuid-111"
+            matched_cid = "agy-matched-uuid-222"
+
+            sdir = brain / coord_cid / ".system_generated" / "swarm"
+            sdir.mkdir(parents=True)
+            (brain / monitor_cid / ".system_generated" / "logs").mkdir(parents=True)
+            (brain / matched_cid / ".system_generated" / "logs").mkdir(parents=True)
+
+            (sdir / "members.json").write_text(
+                json.dumps(
+                    {
+                        "title": "Mapped Swarm",
+                        "members": {
+                            "coordinator": {"role": "coordinator", "conversation_id": coord_cid, "killed": False},
+                            "monitor": {"role": "worker", "conversation_id": monitor_cid, "killed": False},
+                            "builder": {"role": "worker", "conversation_id": matched_cid, "killed": False},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (sdir / "board.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"seq": 1, "agent": "coordinator", "kind": "brief", "text": "@builder build API"}),
+                        json.dumps({"seq": 2, "agent": "coordinator", "kind": "brief", "text": "@monitor watch board"}),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (brain / monitor_cid / ".system_generated" / "logs" / "transcript.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon", "created_at": "2026-12-16T06:00:00Z", "tool_calls": [{"name": "read_board", "args": {"since": 0}}]}),
+                        json.dumps({"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": "2026-12-16T06:00:05Z", "content": "Checked board; waiting for updates."}),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            root_conv = _FakeConv(id="om_root_hex", title="Root", external_session_id=coord_cid)
+            matched_child = _FakeConv(
+                id="om_builder_hex",
+                title="builder:abc",
+                root_conversation_id="om_root_hex",
+                parent_conversation_id="om_root_hex",
+                labels={"omnigent.antigravity_native.subagent_cascade_id": matched_cid},
+            )
+            store = _FakeStore([root_conv, matched_child], accessible={"alice": {"om_root_hex"}})
+
+            class AllowAuth:
+                def __init__(self, uid: str) -> None:
+                    self._uid = uid
+                def get_user_id(self, request: object) -> str | None:
+                    return self._uid
+
+            store.get_session_owner = lambda root_id: "alice"  # type: ignore[method-assign]
+            router = APIRouter()
+            routes.register_routes(router, auth_provider=AllowAuth("alice"), conversation_store=store)
+            app = FastAPI()
+            app.include_router(router, prefix="/v1")
+            client = TestClient(app)
+
+            bob_router = APIRouter()
+            routes.register_routes(bob_router, auth_provider=AllowAuth("bob"), conversation_store=store)
+            bob_app = FastAPI()
+            bob_app.include_router(bob_router, prefix="/v1")
+            bob_client = TestClient(bob_app)
+
+            with mock.patch.dict(
+                os.environ,
+                {"HOME": str(fake_home), "OMNIGENT_DATA_DIR": str(Path(tmp) / "om")},
+                clear=False,
+            ):
+                swarm_res = client.get("/v1/usage/swarm", params={"scope": "session", "session_id": "om_root_hex"})
+                self.assertEqual(swarm_res.status_code, 200)
+                nodes = {n["id"]: n for n in swarm_res.json()["org_chart"]["nodes"]}
+
+                # Coordinator uses canonical Omnigent session ID, never raw AGY UUID
+                self.assertEqual(nodes["coordinator"]["session_id"], "om_root_hex")
+                # Unmatched native worker does NOT emit raw AGY UUID into session_id; exposes transcript
+                self.assertIsNone(nodes["monitor"]["session_id"])
+                self.assertEqual(nodes["monitor"]["swarm_member"], "monitor")
+                self.assertTrue(nodes["monitor"]["has_transcript"])
+                # Worker with matching ConversationStore child resolves to real Omnigent ID
+                self.assertEqual(nodes["builder"]["session_id"], "om_builder_hex")
+
+                # Workflow owners also obey canonical Omnigent ID mapping
+                owners = {
+                    o["name"]: o["session_id"]
+                    for st in swarm_res.json()["workflow"]["steps"]
+                    for o in st.get("owners") or []
+                }
+                self.assertEqual(owners.get("coordinator"), "om_root_hex")
+                self.assertEqual(owners.get("builder"), "om_builder_hex")
+                self.assertIsNone(owners.get("monitor"))
+
+                # Inline transcript endpoint works for authorized user, denies unauthorized, 404s missing
+                t_res = client.get(
+                    "/v1/usage/swarm/transcript",
+                    params={"session_id": "om_root_hex", "member": "monitor"},
+                )
+                self.assertEqual(t_res.status_code, 200)
+                t_data = t_res.json()
+                self.assertTrue(t_data["ok"])
+                self.assertEqual(t_data["member"]["name"], "monitor")
+                self.assertEqual(len(t_data["entries"]), 2)
+                self.assertIn("read_board", t_data["entries"][0]["tools"][0])
+                self.assertIn("Checked board", t_data["entries"][1]["text"])
+
+                self.assertEqual(
+                    client.get(
+                        "/v1/usage/swarm/transcript",
+                        params={"session_id": "om_root_hex", "member": "unknown-member"},
+                    ).status_code,
+                    404,
+                )
+                self.assertEqual(
+                    bob_client.get(
+                        "/v1/usage/swarm/transcript",
+                        params={"session_id": "om_root_hex", "member": "monitor"},
+                    ).status_code,
+                    403,
+                )
 
 
 if __name__ == "__main__":

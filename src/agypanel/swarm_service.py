@@ -819,6 +819,7 @@ def build_subagent_tree(conversation_store: Any, root: Any) -> dict[str, Any]:
     subagents: list[dict[str, Any]] = []
 
     for child, depth in ordered_children:
+        child_labels = getattr(child, "labels", None) or {}
         role, agent_type = _subagent_role_and_type(child)
         status = _subagent_status(child, now_epoch)
         counts["total"] += 1
@@ -850,6 +851,8 @@ def build_subagent_tree(conversation_store: Any, root: Any) -> dict[str, Any]:
             {
                 "id": child.id,
                 "parent_id": getattr(child, "parent_conversation_id", None),
+                "external_session_id": getattr(child, "external_session_id", None),
+                "cascade_id": child_labels.get("omnigent.antigravity_native.subagent_cascade_id"),
                 "depth": depth,
                 "role": role,
                 "agent_type": agent_type,
@@ -874,10 +877,13 @@ def build_subagent_tree(conversation_store: Any, root: Any) -> dict[str, Any]:
         )
     )
 
+    root_labels = getattr(root, "labels", None) or {}
     root_model, root_cost, _ = _subagent_model_and_usage(root)
     return {
         "root": {
             "id": root.id,
+            "external_session_id": getattr(root, "external_session_id", None),
+            "cascade_id": root_labels.get("omnigent.antigravity_native.subagent_cascade_id"),
             "title": getattr(root, "title", None) or "Untitled",
             "model": root_model,
             "cost_usd": root_cost,
@@ -1139,6 +1145,27 @@ def _board_mentioned_names(native_swarm: dict[str, Any] | None) -> set[str]:
     return mentioned
 
 
+def _build_om_session_map(subagent_tree: dict[str, Any] | None) -> dict[str, str]:
+    """Map Omnigent, external, and cascade IDs to canonical Omnigent ConversationStore IDs."""
+    mapping: dict[str, str] = {}
+    if not subagent_tree:
+        return mapping
+    root_info = subagent_tree.get("root") or {}
+    root_id = str(root_info.get("id") or "")
+    if root_id:
+        for cand in (root_id, root_info.get("external_session_id"), root_info.get("cascade_id")):
+            if isinstance(cand, str) and cand:
+                mapping[cand] = root_id
+    for s in subagent_tree.get("subagents") or []:
+        sid = str(s.get("id") or "")
+        if not sid:
+            continue
+        for cand in (sid, s.get("external_session_id"), s.get("cascade_id")):
+            if isinstance(cand, str) and cand:
+                mapping[cand] = sid
+    return mapping
+
+
 def build_org_chart(
     native_swarm: dict[str, Any] | None,
     subagent_tree: dict[str, Any] | None,
@@ -1149,6 +1176,7 @@ def build_org_chart(
         return None
 
     root_info = dict((subagent_tree or {}).get("root") or {})
+    om_session_map = _build_om_session_map(subagent_tree)
     nodes: list[dict[str, Any]] = []
     node_ids: set[str] = set()
     mentioned_names = _board_mentioned_names(native_swarm)
@@ -1170,6 +1198,7 @@ def build_org_chart(
         else:
             coord_status = "waiting"
 
+        coord_raw_cid = (coord_member or {}).get("conversation_id") or native_swarm.get("coordinator_conv_id")
         goal = native_swarm.get("goal") if isinstance(native_swarm.get("goal"), dict) else {}
         root_node = {
             "id": root_id,
@@ -1184,9 +1213,9 @@ def build_org_chart(
             "model": (coord_member or {}).get("model") or root_info.get("model"),
             "unread": int((coord_member or {}).get("unread") or 0),
             "step_count": int((coord_member or {}).get("step_count") or 0),
-            "session_id": (coord_member or {}).get("conversation_id")
-            or native_swarm.get("coordinator_conv_id")
-            or root_info.get("id"),
+            "session_id": root_info.get("id") or om_session_map.get(str(coord_raw_cid or "")),
+            "swarm_member": "coordinator" if coord_member is not None else None,
+            "has_transcript": bool(coord_raw_cid),
         }
         nodes.append(root_node)
         node_ids.add(root_id)
@@ -1303,6 +1332,7 @@ def build_org_chart(
                 node_status = raw_status
 
             is_util = bool(m.get("is_utility")) or _is_utility_member(mname)
+            raw_cid = str(m.get("conversation_id") or "")
             nodes.append(
                 {
                     "id": mname,
@@ -1317,7 +1347,9 @@ def build_org_chart(
                     "model": m.get("model"),
                     "unread": 0 if node_status == "killed" else int(m.get("unread") or 0),
                     "step_count": int(m.get("step_count") or 0),
-                    "session_id": m.get("conversation_id"),
+                    "session_id": om_session_map.get(raw_cid),
+                    "swarm_member": mname,
+                    "has_transcript": bool(raw_cid),
                 }
             )
             node_ids.add(mname)
@@ -1419,7 +1451,10 @@ def build_org_chart(
     }
 
 
-def _make_workflow_owner(m: dict[str, Any]) -> dict[str, Any]:
+def _make_workflow_owner(
+    m: dict[str, Any],
+    om_session_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
     raw_status = str(m.get("status") or "waiting")
     if raw_status == "killed":
         st = "killed"
@@ -1429,11 +1464,12 @@ def _make_workflow_owner(m: dict[str, Any]) -> dict[str, Any]:
         st = "done"
     else:
         st = raw_status
+    raw_cid = str(m.get("conversation_id") or "")
     return {
         "name": str(m.get("name") or "worker"),
         "status": st,
         "activity": _truncate(m.get("activity"), 100),
-        "session_id": m.get("conversation_id"),
+        "session_id": (om_session_map or {}).get(raw_cid),
     }
 
 
@@ -1449,6 +1485,7 @@ def build_workflow(
         return None
 
     root_info = dict((subagent_tree or {}).get("root") or {})
+    om_session_map = _build_om_session_map(subagent_tree)
     steps_raw: list[dict[str, Any]] = []
     source: str
 
@@ -1460,7 +1497,7 @@ def build_workflow(
                 if m.get("role") == "coordinator" or m.get("name") == "coordinator":
                     continue
                 if m.get("status") == "working":
-                    working_owners.append(_make_workflow_owner(m))
+                    working_owners.append(_make_workflow_owner(m, om_session_map))
         for s in subagents:
             if s.get("status") == "working":
                 working_owners.append(
@@ -1502,10 +1539,8 @@ def build_workflow(
             isinstance(p, dict) and p.get("kind") == "brief"
             for p in (native_swarm.get("board") or [])
         )
-        coord_sid = (
-            (coord_member or {}).get("conversation_id")
-            or native_swarm.get("coordinator_conv_id")
-            or root_info.get("id")
+        coord_sid = root_info.get("id") or om_session_map.get(
+            str((coord_member or {}).get("conversation_id") or native_swarm.get("coordinator_conv_id") or "")
         )
         goal = native_swarm.get("goal") if isinstance(native_swarm.get("goal"), dict) else {}
         plan_done = len(non_coord) > 0 or has_brief
@@ -1557,7 +1592,7 @@ def build_workflow(
                         "detail": _truncate(t.get("goal"), 120),
                         "status": st,
                         "parallel": len(owners_src) > 1,
-                        "owners": [_make_workflow_owner(m) for m in owners_src],
+                        "owners": [_make_workflow_owner(m, om_session_map) for m in owners_src],
                     }
                 )
         else:
@@ -1582,7 +1617,7 @@ def build_workflow(
                         "detail": _tr("Swarm 成员并行实现任务", "Parallel implementation by swarm workers"),
                         "status": _swarm_group_status(exec_workers, mentioned_names),
                         "parallel": len(exec_workers) > 1,
-                        "owners": [_make_workflow_owner(m) for m in exec_workers],
+                        "owners": [_make_workflow_owner(m, om_session_map) for m in exec_workers],
                     }
                 )
             if verify_workers:
@@ -1592,7 +1627,7 @@ def build_workflow(
                         "detail": _tr("独立核验与测试检查", "Independent verification and testing"),
                         "status": _swarm_group_status(verify_workers, mentioned_names),
                         "parallel": len(verify_workers) > 1,
-                        "owners": [_make_workflow_owner(m) for m in verify_workers],
+                        "owners": [_make_workflow_owner(m, om_session_map) for m in verify_workers],
                     }
                 )
 
@@ -1789,27 +1824,130 @@ def build_workflow(
     }
 
 
-def load_session_swarm_payload(
-    conversation_store: Any,
-    conv: Any,
-    session_id: str,
-) -> dict[str, Any]:
-    """Assemble the full session-scoped Native Swarm + Subagent tree response payload."""
+_TRANSCRIPT_CID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_TRANSCRIPT_FETCH_BYTES = 262144
+
+
+def _resolve_root_conversation(conversation_store: Any, conv: Any) -> Any:
     root = conv
     root_id = getattr(conv, "root_conversation_id", None)
     if root_id and root_id != conv.id:
         maybe_root = conversation_store.get_conversation(root_id)
         if maybe_root is not None:
             root = maybe_root
+    return root
 
-    brain_roots = _candidate_brain_roots(root)
-    native_swarm = _find_native_swarm_for_conversation(root, brain_roots=brain_roots)
-    conv_brain_roots: list[Path] = []
-    if native_swarm is None and conv.id != root.id:
-        conv_brain_roots = _candidate_brain_roots(conv)
-        native_swarm = _find_native_swarm_for_conversation(
-            conv, brain_roots=conv_brain_roots
+
+def _find_native_swarm_with_roots(
+    conversation_store: Any,
+    conv: Any,
+    *,
+    brain_roots: list[Path] | None = None,
+) -> tuple[Any, dict[str, Any] | None, list[Path]]:
+    root = _resolve_root_conversation(conversation_store, conv)
+    root_brains = list(brain_roots) if brain_roots is not None else _candidate_brain_roots(root)
+    native_swarm = _find_native_swarm_for_conversation(root, brain_roots=root_brains)
+    search_roots = list(root_brains)
+    if native_swarm is None and conv.id != root.id and brain_roots is None:
+        conv_brains = _candidate_brain_roots(conv)
+        native_swarm = _find_native_swarm_for_conversation(conv, brain_roots=conv_brains)
+        for p in conv_brains:
+            if p not in search_roots:
+                search_roots.append(p)
+    return root, native_swarm, search_roots
+
+
+def load_swarm_member_transcript(
+    conversation_store: Any,
+    conv: Any,
+    session_id: str,
+    member_name: str,
+    *,
+    limit: int = 40,
+    brain_roots: list[Path] | None = None,
+) -> dict[str, Any] | None:
+    """Load read-only transcript steps for a native AGY /swarm member."""
+    _, native_swarm, search_roots = _find_native_swarm_with_roots(
+        conversation_store, conv, brain_roots=brain_roots
+    )
+    if native_swarm is None:
+        return None
+    members = native_swarm.get("members") or []
+    member = next((m for m in members if str(m.get("name") or "") == member_name), None)
+    if member is None:
+        return None
+    member_cid = str(member.get("conversation_id") or "")
+    if not member_cid or not _TRANSCRIPT_CID_RE.fullmatch(member_cid):
+        return None
+
+    transcript_path: Path | None = None
+    for broot in search_roots:
+        try:
+            broot_resolved = broot.resolve()
+            cand = (broot_resolved / member_cid / ".system_generated" / "logs" / "transcript.jsonl").resolve()
+            if cand.is_relative_to(broot_resolved) and cand.is_file():
+                transcript_path = cand
+                break
+        except OSError:
+            continue
+    if transcript_path is None:
+        return None
+
+    capped_limit = max(1, min(int(limit), 100))
+    records = _read_tail_jsonl(transcript_path, max_bytes=_TRANSCRIPT_FETCH_BYTES)
+    entries: list[dict[str, Any]] = []
+    for obj in records:
+        tools: list[str] = []
+        raw_tools = obj.get("tool_calls")
+        if isinstance(raw_tools, list):
+            for tc in raw_tools:
+                if isinstance(tc, dict):
+                    tools.append(_format_tool_call_activity(tc))
+
+        text: str | None = None
+        for key in ("content", "response", "text", "prompt", "user_input"):
+            val = obj.get(key)
+            if isinstance(val, str) and val.strip():
+                text = _truncate(val.strip(), 480)
+                break
+        if not tools and not text:
+            continue
+
+        entries.append(
+            {
+                "step_index": obj.get("step_index"),
+                "type": str(obj.get("type") or "STEP"),
+                "status": obj.get("status"),
+                "model": obj.get("model"),
+                "created_at": obj.get("created_at"),
+                "tools": tools,
+                "text": text,
+            }
         )
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "member": {
+            "name": member_name,
+            "role": member.get("role"),
+            "status": member.get("status"),
+            "model": member.get("model"),
+            "task": member.get("task"),
+            "step_count": member.get("step_count"),
+        },
+        "total_lines": len(records),
+        "entries": entries[-capped_limit:],
+    }
+
+
+def load_session_swarm_payload(
+    conversation_store: Any,
+    conv: Any,
+    session_id: str,
+) -> dict[str, Any]:
+    """Assemble the full session-scoped Native Swarm + Subagent tree response payload."""
+    root, native_swarm, step_roots = _find_native_swarm_with_roots(conversation_store, conv)
 
     subagent_tree = build_subagent_tree(conversation_store, root)
     sub_counts = subagent_tree["counts"]
@@ -1836,10 +1974,6 @@ def load_session_swarm_payload(
     org_chart: dict[str, Any] | None = None
     workflow: dict[str, Any] | None = None
     if mode != "none":
-        step_roots = list(brain_roots)
-        for p in conv_brain_roots:
-            if p not in step_roots:
-                step_roots.append(p)
         labels = getattr(root, "labels", None) or {}
         step_cids: list[str] = []
         for cand in (

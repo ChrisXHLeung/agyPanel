@@ -2,6 +2,14 @@
 
 All notable changes to `agyPanel` (formerly `omPlugin` / `om-plugin-agy`) are documented in this file.
 
+## [v0.4.1] - 2026-12-16
+
+### Fix Org Chart `View session` 404 & add inline `/swarm` worker transcript viewer
+- Fixed `build_org_chart`, `build_workflow`, and `_make_workflow_owner` so raw AGY brain UUIDs are never emitted as `session_id`; only canonical Omnigent `ConversationStore` IDs link to `/c/<id>`.
+- Added `GET /v1/usage/swarm/transcript` (with session ownership auth checks) and an inline **View log →** / **查看日志 →** reader inside the Organization Chart node inspector so native `/swarm` workers (such as `monitor`) without a separate Omnigent session row can be inspected directly without leaving the chart.
+
+---
+
 ## [v0.4.0] - 2026-12-16
 
 ### Full rename & single-package repository layout

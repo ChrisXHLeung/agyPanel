@@ -27,6 +27,7 @@ from .quota_service import (
 from .swarm_service import (
     build_global_swarm_overview,
     load_session_swarm_payload,
+    load_swarm_member_transcript,
 )
 from .widget import PANEL_WIDGET_BYTES, PANEL_WIDGET_ETAG
 
@@ -364,6 +365,61 @@ def register_routes(
         payload = await asyncio.to_thread(
             load_session_swarm_payload, conversation_store, conv, session_id
         )
+        return JSONResponse(
+            content=payload,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/usage/swarm/transcript", response_model=None)
+    async def get_swarm_member_transcript(
+        request: Request,
+        session_id: str = Query(...),
+        member: str = Query(...),
+        limit: int = Query(default=40, ge=1, le=100),
+    ) -> JSONResponse:
+        """Return recent read-only transcript steps for a native /swarm member."""
+        _set_ui_lang(request)
+        user_id = _require_user(request, auth_provider)
+
+        if conversation_store is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "error": _tr("会话存储不可用", "Conversation store unavailable")},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        if conv is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "error": _tr("未找到对应会话", "Session not found")},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        allowed = await asyncio.to_thread(
+            _user_can_access_conversation, conversation_store, conv, user_id
+        )
+        if not allowed:
+            return JSONResponse(
+                status_code=403,
+                content={"ok": False, "error": _tr("无权查看该成员日志", "You are not allowed to view logs of this member")},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        payload = await asyncio.to_thread(
+            load_swarm_member_transcript,
+            conversation_store,
+            conv,
+            session_id,
+            member,
+            limit=limit,
+        )
+        if payload is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "error": _tr("未找到该成员的工作日志", "Transcript not found for this member")},
+                headers={"Cache-Control": "no-store"},
+            )
         return JSONResponse(
             content=payload,
             headers={"Cache-Control": "no-store"},

@@ -17,12 +17,13 @@ PANEL_WIDGET_JS = r"""(() => {
   })();
   const omT = (zh, en) => (OM_LANG_ZH ? zh : en);
   if (window.__AGY_PANEL__) return;
-  window.__AGY_PANEL__ = { version: "0.4.0" };
+  window.__AGY_PANEL__ = { version: "0.4.1" };
 
   const BASE_PATH = (typeof window.__OMNIGENT_BASE_PATH__ === "string"
     ? window.__OMNIGENT_BASE_PATH__
     : "").replace(/\/+$/, "");
   const SWARM_URL = `${BASE_PATH}/v1/usage/swarm`;
+  const SWARM_TRANSCRIPT_URL = `${BASE_PATH}/v1/usage/swarm/transcript`;
   const QUOTA_URL = `${BASE_PATH}/v1/usage/quota`;
   const MODELS_URL = `${BASE_PATH}/v1/usage/agy-models`;
   const SESSION_URL_PREFIX = `${BASE_PATH}/v1/usage/agy-session`;
@@ -116,6 +117,10 @@ PANEL_WIDGET_JS = r"""(() => {
   let orgChartAutoFit = true;
   let orgChartZoom = 1;
   let selectedOrgNodeId = null;
+  let orgTranscriptMember = null;
+  let orgTranscriptLoading = false;
+  let orgTranscriptData = null;
+  let orgTranscriptError = null;
   let swarmActiveOnly = false;
   let swarmAutoRefresh = true;
   let swarmData = null;
@@ -1141,6 +1146,61 @@ PANEL_WIDGET_JS = r"""(() => {
       display: flex;
       flex-direction: column;
       gap: 5px;
+    }
+    .org-transcript {
+      margin-top: 4px;
+      padding-top: 7px;
+      border-top: 1px solid var(--border, rgba(120, 120, 130, 0.2));
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .org-transcript-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted-foreground, #71717a);
+    }
+    .org-transcript-list {
+      max-height: 185px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-right: 2px;
+    }
+    .org-transcript-row {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: rgba(120, 120, 130, 0.08);
+      border: 1px solid rgba(120, 120, 130, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .org-transcript-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10px;
+      color: var(--muted-foreground, #71717a);
+    }
+    .org-transcript-tools {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      color: var(--primary, #2563eb);
+      word-break: break-word;
+    }
+    .org-transcript-text {
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--foreground, inherit);
+      word-break: break-word;
+      white-space: pre-wrap;
     }
     .sub-task {
       font-size: 11.5px;
@@ -2307,6 +2367,12 @@ PANEL_WIDGET_JS = r"""(() => {
       g.append(stText);
 
       g.addEventListener("click", () => {
+        if (selectedOrgNodeId !== n.id) {
+          orgTranscriptMember = null;
+          orgTranscriptLoading = false;
+          orgTranscriptData = null;
+          orgTranscriptError = null;
+        }
         selectedOrgNodeId = n.id;
         renderOrgModal();
       });
@@ -2455,8 +2521,98 @@ PANEL_WIDGET_JS = r"""(() => {
         sLink.href = `${BASE_PATH}/c/${encodeURIComponent(selectedNode.session_id)}`;
         sLink.textContent = omT("查看会话 →", "View session →");
         iMeta.append(sLink);
+      } else if (selectedNode.swarm_member && selectedNode.has_transcript) {
+        const logBtn = document.createElement("button");
+        logBtn.type = "button";
+        logBtn.className = "btn btn-xs org-log-btn";
+        const isShowingLog = orgTranscriptMember === selectedNode.swarm_member;
+        logBtn.textContent = isShowingLog ? omT("收起日志", "Hide log") : omT("查看日志 →", "View log →");
+        logBtn.addEventListener("click", () => {
+          if (orgTranscriptMember === selectedNode.swarm_member) {
+            orgTranscriptMember = null;
+            orgTranscriptData = null;
+            orgTranscriptError = null;
+            renderOrgModal();
+          } else {
+            fetchOrgMemberTranscript(selectedNode.swarm_member);
+          }
+        });
+        iMeta.append(logBtn);
       }
       insp.append(iMeta);
+
+      if (selectedNode.swarm_member && orgTranscriptMember === selectedNode.swarm_member) {
+        const tWrap = document.createElement("div");
+        tWrap.className = "org-transcript";
+
+        const tHead = document.createElement("div");
+        tHead.className = "org-transcript-head";
+        const tTitle = document.createElement("span");
+        const stepTotal = orgTranscriptData?.entries?.length;
+        tTitle.textContent = orgTranscriptLoading
+          ? omT("正在加载工作日志…", "Loading transcript…")
+          : stepTotal != null
+            ? omT(`最近工作日志（${stepTotal} 条）`, `Recent transcript (${stepTotal})`)
+            : omT("工作日志", "Transcript");
+        const tRef = document.createElement("button");
+        tRef.type = "button";
+        tRef.className = "btn btn-xs";
+        tRef.disabled = orgTranscriptLoading;
+        tRef.textContent = omT("刷新", "Refresh");
+        tRef.addEventListener("click", () => fetchOrgMemberTranscript(selectedNode.swarm_member));
+        tHead.append(tTitle, tRef);
+        tWrap.append(tHead);
+
+        if (orgTranscriptError) {
+          const errEl = document.createElement("div");
+          errEl.className = "subtitle";
+          errEl.textContent = orgTranscriptError;
+          tWrap.append(errEl);
+        } else if (orgTranscriptData && Array.isArray(orgTranscriptData.entries)) {
+          if (orgTranscriptData.entries.length === 0) {
+            const emp = document.createElement("div");
+            emp.className = "subtitle";
+            emp.textContent = omT("暂无可展示的日志步骤", "No transcript steps recorded yet");
+            tWrap.append(emp);
+          } else {
+            const list = document.createElement("div");
+            list.className = "org-transcript-list";
+            const recent = orgTranscriptData.entries.slice().reverse();
+            for (const entry of recent) {
+              const row = document.createElement("div");
+              row.className = "org-transcript-row";
+              const rMeta = document.createElement("div");
+              rMeta.className = "org-transcript-meta";
+              const leftMeta = [];
+              if (entry.step_index != null) leftMeta.push(`#${entry.step_index}`);
+              if (entry.type) leftMeta.push(String(entry.type));
+              if (entry.model) leftMeta.push(String(entry.model));
+              const mSpan = document.createElement("span");
+              mSpan.textContent = leftMeta.join(" · ");
+              const tSpan = document.createElement("span");
+              tSpan.textContent = entry.created_at ? String(entry.created_at).slice(11, 19) : "";
+              rMeta.append(mSpan, tSpan);
+              row.append(rMeta);
+
+              if (Array.isArray(entry.tools) && entry.tools.length > 0) {
+                const toolsEl = document.createElement("div");
+                toolsEl.className = "org-transcript-tools";
+                toolsEl.textContent = entry.tools.join(" | ");
+                row.append(toolsEl);
+              }
+              if (entry.text) {
+                const txtEl = document.createElement("div");
+                txtEl.className = "org-transcript-text";
+                txtEl.textContent = entry.text;
+                row.append(txtEl);
+              }
+              list.append(row);
+            }
+            tWrap.append(list);
+          }
+        }
+        insp.append(tWrap);
+      }
       inspectorEl = insp;
     } else {
       const hint = document.createElement("div");
@@ -3646,9 +3802,53 @@ PANEL_WIDGET_JS = r"""(() => {
     orgModalOpen = Boolean(next) && swarmOpen && hasOrgChartData(swarmData);
     if (!orgModalOpen) {
       orgModalFullscreen = false;
+      orgTranscriptMember = null;
+      orgTranscriptLoading = false;
+      orgTranscriptData = null;
+      orgTranscriptError = null;
     }
     renderDrawer();
     renderOrgModal();
+  }
+
+  async function fetchOrgMemberTranscript(memberName) {
+    const sid = swarmInspectSessionId || currentSessionId || swarmData?.root_session_id || swarmData?.session_id;
+    if (!sid || !memberName) return;
+    orgTranscriptMember = memberName;
+    orgTranscriptLoading = true;
+    orgTranscriptError = null;
+    renderOrgModal();
+    try {
+      const params = new URLSearchParams({
+        session_id: sid,
+        member: memberName,
+        limit: "40",
+      });
+      const resp = await fetch(`${SWARM_TRANSCRIPT_URL}?${params.toString()}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.ok) {
+        if (orgTranscriptMember === memberName) {
+          orgTranscriptError = data?.error || omT("无法加载工作日志", "Failed to load transcript");
+          orgTranscriptData = null;
+        }
+      } else if (orgTranscriptMember === memberName) {
+        orgTranscriptData = data;
+        orgTranscriptError = null;
+      }
+    } catch (err) {
+      if (orgTranscriptMember === memberName) {
+        orgTranscriptError = String(err || omT("网络错误", "Network error"));
+        orgTranscriptData = null;
+      }
+    } finally {
+      if (orgTranscriptMember === memberName) {
+        orgTranscriptLoading = false;
+        renderOrgModal();
+      }
+    }
   }
 
   function setSwarmOpen(next) {
