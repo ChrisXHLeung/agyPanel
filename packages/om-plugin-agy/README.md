@@ -1,6 +1,6 @@
 # `om-plugin-agy` (`0.3.0`)
 
-Unified standalone Antigravity (AGY) plugin for [Omnigent](https://github.com/ChrisXHLeung/omPlugin), combining all three AGY features into one installable PEP-517 package and one non-blocking right-side workspace:
+Unified standalone Antigravity (AGY) plugin ([agyPanel](https://github.com/ChrisXHLeung/agyPanel)) for Omnigent, combining all three AGY features into one installable PEP-517 package and one non-blocking right-side workspace:
 
 1. **Swarm & Subagent Workflow** — Read-only live coordination inspector for Antigravity native `/swarm` (`plan.json`, `members.json`, `board.jsonl`, `update_steps`, member transcripts) and the Omnigent subagent tree, with Workflow Flowchart, Details, Board, and Global tabs.
 2. **Pop-Out SVG Organization Chart** — Independent resizable/fullscreen SVG org chart modal (`.org-modal`) with auto-fit layout, zoom/pan, handoff edges, and clicked-node inspector (`Esc` closes the modal first, then the drawer).

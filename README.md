@@ -1,6 +1,6 @@
-# omPlugin — Unified Antigravity (AGY) Plugin for Omnigent
+# agyPanel — Unified Antigravity (AGY) Plugin for Omnigent
 
-Single composable PEP-517 plugin ([`om-plugin-agy`](packages/om-plugin-agy/README.md)) for [Omnigent](https://github.com/ChrisXHLeung/omPlugin). Mounted in an isolated Shadow DOM (`#om-plugin-agy-root`), it unifies **Quota monitoring**, **Live Session Model Switching**, **Swarm/Subagent Workflow**, and the **Pop-Out SVG Organization Chart** in one non-blocking right-side drawer.
+Single composable PEP-517 plugin ([`om-plugin-agy`](packages/om-plugin-agy/README.md)) in [agyPanel](https://github.com/ChrisXHLeung/agyPanel) for Omnigent. Mounted in an isolated Shadow DOM (`#om-plugin-agy-root`), it unifies **Quota monitoring**, **Live Session Model Switching**, **Swarm/Subagent Workflow**, and the **Pop-Out SVG Organization Chart** in one non-blocking right-side drawer.
 
 ---
 
@@ -30,7 +30,7 @@ Build artifacts are committed under `dist/` and can be installed directly with `
 
 | Plugin | Wheel (`.whl`) | Source archive (`.tar.gz`) |
 | --- | --- | --- |
-| `om-plugin-agy` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy-0.3.0-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy-0.3.0.tar.gz |
+| `om-plugin-agy` | https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/om_plugin_agy-0.3.0-py3-none-any.whl | https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/om_plugin_agy-0.3.0.tar.gz |
 
 ---
 
@@ -51,14 +51,14 @@ OMNIGENT_BIN="$HOME/.local/share/uv/tools/omnigent/bin"
 
 ```bash
 uv pip install --python /path/to/omnigent/bin/python \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy-0.3.0-py3-none-any.whl
+  https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/om_plugin_agy-0.3.0-py3-none-any.whl
 ```
 
 #### With `pip install`
 
 ```bash
 /path/to/omnigent/bin/python -m pip install \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy-0.3.0-py3-none-any.whl
+  https://github.com/ChrisXHLeung/agyPanel/raw/main/dist/om_plugin_agy-0.3.0-py3-none-any.whl
 ```
 
 ### 3. Option B: install from Git subdirectory
@@ -67,14 +67,14 @@ uv pip install --python /path/to/omnigent/bin/python \
 
 ```bash
 uv pip install --python /path/to/omnigent/bin/python \
-  "git+https://github.com/ChrisXHLeung/omPlugin.git#subdirectory=packages/om-plugin-agy"
+  "git+https://github.com/ChrisXHLeung/agyPanel.git#subdirectory=packages/om-plugin-agy"
 ```
 
 #### With `pip install`
 
 ```bash
 /path/to/omnigent/bin/python -m pip install \
-  "git+https://github.com/ChrisXHLeung/omPlugin.git#subdirectory=packages/om-plugin-agy"
+  "git+https://github.com/ChrisXHLeung/agyPanel.git#subdirectory=packages/om-plugin-agy"
 ```
 
 ---

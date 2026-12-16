@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `omPlugin` are documented in this file.
+All notable changes to `agyPanel` (formerly `omPlugin`) are documented in this file.
 
 ## [v0.3.0] - 2026-12-16
 

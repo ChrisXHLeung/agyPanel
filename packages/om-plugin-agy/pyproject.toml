@@ -12,6 +12,10 @@ dependencies = [
     "fastapi>=0.110",
 ]
 
+[project.urls]
+Homepage = "https://github.com/ChrisXHLeung/agyPanel"
+Repository = "https://github.com/ChrisXHLeung/agyPanel"
+
 [project.scripts]
 om-plugin-agy = "om_plugin_agy.cli:main"
 
