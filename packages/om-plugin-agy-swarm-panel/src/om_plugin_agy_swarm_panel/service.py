@@ -40,13 +40,83 @@ def _tr(zh: str, en: str) -> str:
 _MAX_TREE_DEPTH = 4
 _MAX_TREE_CHILDREN = 100
 _TRANSCRIPT_TAIL_BYTES = 65536
+_STEPS_TAIL_BYTES = 524288
 _BOARD_TAIL_LIMIT = 60
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9_-])@([A-Za-z0-9_-]+)")
+_BACKTICK_RE = re.compile(r"`[^`]*`")
+_LEADING_MENTIONS_RE = re.compile(r"^\s*(?:@[A-Za-z0-9_-]+[\s,;:]*)+")
+_VERIFY_ROLE_RE = re.compile(r"verif|qa|review|test|audit", re.IGNORECASE)
 _UUID_TAIL_RE = re.compile(
     r"^(?P<role>.+?):(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|[A-Za-z0-9_-]{12,})$",
     re.IGNORECASE,
 )
 _BRIDGE_ID_LABEL_KEY = "omnigent.antigravity_native.bridge_id"
+_STEP_STATUS_ALIASES = {
+    "done": "done",
+    "completed": "done",
+    "complete": "done",
+    "finished": "done",
+    "in_progress": "in_progress",
+    "running": "in_progress",
+    "working": "in_progress",
+    "active": "in_progress",
+    "pending": "pending",
+    "todo": "pending",
+    "skipped": "skipped",
+    "skip": "skipped",
+    "failed": "failed",
+    "error": "failed",
+    "waiting": "waiting",
+    "blocked": "blocked",
+}
+
+
+def _is_utility_member(name: str) -> bool:
+    return (
+        name == "monitor"
+        or name.startswith("monitor-")
+        or name == "narrator"
+        or name.startswith("narrator-")
+    )
+
+
+def _normalize_step_status(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return "pending"
+    key = raw.strip().lower().replace("-", "_")
+    return _STEP_STATUS_ALIASES.get(key, "pending")
+
+
+def _post_target_mentions(post: dict[str, Any]) -> list[str]:
+    """Extract intended @mention recipients, avoiding code-quoted mentions and brief body refs."""
+    text = str(post.get("text") or "")
+    if post.get("kind") == "brief":
+        m = _LEADING_MENTIONS_RE.match(text)
+        if m:
+            return _MENTION_RE.findall(m.group(0))
+    if "mentions" in post and not text:
+        return [str(x) for x in (post.get("mentions") or []) if isinstance(x, str)]
+    cleaned = _BACKTICK_RE.sub(" ", text)
+    found = _MENTION_RE.findall(cleaned)
+    if found or text:
+        return found
+    return [str(x) for x in (post.get("mentions") or []) if isinstance(x, str)]
+
+
+def _classify_post_handoff(post: dict[str, Any]) -> tuple[str, str]:
+    """Return ``(edge_label, workflow_kind)`` for a board post."""
+    if post.get("kind") == "brief":
+        return ("brief", "brief")
+    text_lower = str(post.get("text") or "").lower()
+    if "[verified]" in text_lower:
+        return ("[verified]", "verified")
+    if "[done]" in text_lower:
+        return ("[done]", "done")
+    if "[ready-for-review]" in text_lower:
+        return ("[ready-for-review]", "review")
+    if "[stall]" in text_lower:
+        return ("[stall]", "stall")
+    return ("message", "message")
 
 
 def _utc_now_iso() -> str:
@@ -356,17 +426,59 @@ def parse_native_swarm_dir(swarm_dir: Path, brain_root: Path) -> dict[str, Any] 
                     board_head_seq += 1
                     seq = board_head_seq
                 text = str(post.get("text") or "")
+                kind_raw = post.get("kind")
+                kind = str(kind_raw).strip() if isinstance(kind_raw, str) and kind_raw.strip() else None
                 all_posts.append(
                     {
                         "seq": seq,
                         "agent": str(post.get("agent") or "unknown"),
                         "text": text,
                         "time": post.get("time"),
+                        "kind": kind,
                         "mentions": _MENTION_RE.findall(text),
                     }
                 )
         except OSError:
             pass
+
+    last_assigned_seq: dict[str, int] = {}
+    last_done_seq: dict[str, int] = {}
+    latest_brief: dict[str, str] = {}
+    last_activity_seq = 0
+    last_coord_done_seq = 0
+
+    for post in all_posts:
+        seq = int(post["seq"])
+        agent = str(post["agent"])
+        text = str(post["text"])
+        kind = post.get("kind")
+        mentions = _post_target_mentions(post)
+        raw_mentions: list[str] = list(post.get("mentions") or [])
+        text_lower = text.lower()
+
+        if agent == "coordinator" and not raw_mentions and "[done]" in text_lower:
+            if seq > last_coord_done_seq:
+                last_coord_done_seq = seq
+        elif agent != "coordinator" or raw_mentions:
+            if seq > last_activity_seq:
+                last_activity_seq = seq
+
+        if "[done]" in text_lower or "[verified]" in text_lower:
+            if seq > last_done_seq.get(agent, 0):
+                last_done_seq[agent] = seq
+
+        for target in mentions:
+            if target == "all":
+                continue
+            if kind == "brief" or target != agent:
+                if seq > last_assigned_seq.get(target, 0):
+                    last_assigned_seq[target] = seq
+            if kind == "brief":
+                snippet = _truncate(text, 120)
+                if snippet:
+                    latest_brief[target] = snippet
+
+    coordinator_done = last_coord_done_seq > 0 and last_coord_done_seq > last_activity_seq
 
     tasks_map = plan_data.get("tasks") if isinstance(plan_data.get("tasks"), dict) else {}
     raw_members = members_data.get("members") if isinstance(members_data.get("members"), dict) else {}
@@ -377,6 +489,8 @@ def parse_native_swarm_dir(swarm_dir: Path, brain_root: Path) -> dict[str, Any] 
     for name, info in raw_members.items():
         if not isinstance(info, dict):
             continue
+        name_str = str(name)
+        role_str = str(info.get("role") or "worker")
         killed = bool(info.get("killed"))
         wake_mode = info.get("wake_mode") if isinstance(info.get("wake_mode"), str) else None
         member_conv_id = (
@@ -404,24 +518,49 @@ def parse_native_swarm_dir(swarm_dir: Path, brain_root: Path) -> dict[str, Any] 
 
         last_read_seq = info.get("last_read_seq")
         unread = (
-            max(0, board_head_seq - last_read_seq)
-            if isinstance(last_read_seq, int)
-            else 0
+            0
+            if killed
+            else (
+                max(0, board_head_seq - last_read_seq)
+                if isinstance(last_read_seq, int)
+                else 0
+            )
+        )
+        added_by = (
+            info.get("added_by").strip()
+            if isinstance(info.get("added_by"), str) and info.get("added_by").strip()
+            else None
+        )
+        is_coord = role_str == "coordinator" or name_str == "coordinator"
+        completed_work = (
+            coordinator_done
+            if is_coord
+            else (killed or last_done_seq.get(name_str, 0) > last_assigned_seq.get(name_str, 0))
+        )
+        raw_task = tasks_map.get(name)
+        task_text = (
+            raw_task
+            if isinstance(raw_task, str) and raw_task.strip()
+            else latest_brief.get(name_str)
         )
 
         parsed_members.append(
             {
-                "name": str(name),
-                "role": str(info.get("role") or "worker"),
+                "name": name_str,
+                "role": role_str,
                 "conversation_id": member_conv_id,
                 "model": info.get("model") or t_state.get("model"),
                 "status": status,
                 "wake_mode": wake_mode,
-                "task": tasks_map.get(name) if isinstance(tasks_map.get(name), str) else None,
+                "task": task_text,
                 "activity": t_state.get("activity"),
                 "step_count": t_state.get("step_count", 0),
                 "updated_at": t_state.get("updated_at"),
                 "unread": unread,
+                "completed_work": completed_work,
+                "assigned": last_assigned_seq.get(name_str, 0) > 0,
+                "added_by": added_by,
+                "is_utility": _is_utility_member(name_str),
             }
         )
 
@@ -452,6 +591,7 @@ def parse_native_swarm_dir(swarm_dir: Path, brain_root: Path) -> dict[str, Any] 
         "counts": counts,
         "board": all_posts[-_BOARD_TAIL_LIMIT:],
         "board_total": len(all_posts),
+        "coordinator_done": coordinator_done,
     }
 
 
@@ -925,6 +1065,754 @@ def build_global_swarm_overview(
     return sessions[:15]
 
 
+def extract_latest_update_steps(
+    brain_roots: list[Path],
+    candidate_ids: list[str],
+) -> list[dict[str, str]] | None:
+    """Extract the latest ``update_steps`` checklist from a root/coordinator transcript."""
+    for broot in brain_roots:
+        for cid in candidate_ids:
+            if not cid:
+                continue
+            tpath = broot / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            if not tpath.is_file():
+                continue
+            records = _read_tail_jsonl(tpath, max_bytes=_STEPS_TAIL_BYTES)
+            for rec in reversed(records):
+                if rec.get("type") != "PLANNER_RESPONSE":
+                    continue
+                calls = rec.get("tool_calls")
+                if not isinstance(calls, list):
+                    continue
+                for call in reversed(calls):
+                    if not isinstance(call, dict) or call.get("name") != "update_steps":
+                        continue
+                    args = call.get("args")
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            continue
+                    if not isinstance(args, dict):
+                        continue
+                    raw_steps = args.get("steps")
+                    if isinstance(raw_steps, str):
+                        try:
+                            raw_steps = json.loads(raw_steps)
+                        except ValueError:
+                            continue
+                    if not isinstance(raw_steps, list):
+                        continue
+                    parsed: list[dict[str, str]] = []
+                    for item in raw_steps:
+                        if not isinstance(item, dict):
+                            continue
+                        title = item.get("title")
+                        if not isinstance(title, str) or not title.strip():
+                            continue
+                        parsed.append(
+                            {
+                                "title": title.strip(),
+                                "status": _normalize_step_status(item.get("status")),
+                            }
+                        )
+                    if parsed:
+                        return parsed
+    return None
+
+
+def _swarm_group_status(
+    members: list[dict[str, Any]],
+    mentioned_names: set[str],
+) -> str:
+    """Compute stage status for a group of swarm members (filtering utility members)."""
+    non_util = [
+        m for m in members if not (m.get("is_utility") or _is_utility_member(str(m.get("name") or "")))
+    ]
+    check = non_util if non_util else members
+    if not check:
+        return "pending"
+    if any(m.get("status") == "failed" for m in check):
+        return "failed"
+    if any(m.get("status") == "working" for m in check):
+        return "in_progress"
+    if all(m.get("status") == "killed" or bool(m.get("completed_work")) for m in check):
+        return "done"
+    if any(
+        int(m.get("step_count") or 0) > 0
+        or bool(m.get("assigned"))
+        or str(m.get("name") or "") in mentioned_names
+        for m in check
+    ):
+        return "waiting"
+    return "pending"
+
+
+def _board_mentioned_names(native_swarm: dict[str, Any] | None) -> set[str]:
+    if not native_swarm:
+        return set()
+    mentioned: set[str] = set()
+    for post in native_swarm.get("board") or []:
+        if not isinstance(post, dict):
+            continue
+        agent = str(post.get("agent") or "")
+        kind = post.get("kind")
+        for target in _post_target_mentions(post):
+            if isinstance(target, str) and target != "all" and (kind == "brief" or target != agent):
+                mentioned.add(target)
+    return mentioned
+
+
+def build_org_chart(
+    native_swarm: dict[str, Any] | None,
+    subagent_tree: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Build the unified hierarchical Organization Chart + board handoff edges."""
+    subagents = list((subagent_tree or {}).get("subagents") or [])
+    if native_swarm is None and not subagents:
+        return None
+
+    root_info = dict((subagent_tree or {}).get("root") or {})
+    nodes: list[dict[str, Any]] = []
+    node_ids: set[str] = set()
+    mentioned_names = _board_mentioned_names(native_swarm)
+
+    if native_swarm is not None:
+        root_id = "coordinator"
+        members = list(native_swarm.get("members") or [])
+        coord_member = next(
+            (m for m in members if m.get("role") == "coordinator" or m.get("name") == "coordinator"),
+            None,
+        )
+        coord_done = bool(native_swarm.get("coordinator_done"))
+        if coord_done:
+            coord_status = "done"
+        elif coord_member is not None:
+            coord_status = str(coord_member.get("status") or "waiting")
+        elif root_info.get("live_status") in ("running", "launching"):
+            coord_status = "working"
+        else:
+            coord_status = "waiting"
+
+        goal = native_swarm.get("goal") if isinstance(native_swarm.get("goal"), dict) else {}
+        root_node = {
+            "id": root_id,
+            "parent_id": None,
+            "name": "Coordinator",
+            "subtitle": native_swarm.get("title") or root_info.get("title") or "Native Swarm",
+            "kind": "coordinator",
+            "status": coord_status,
+            "completed_work": coord_done,
+            "task": _truncate(goal.get("line") or goal.get("title"), 120),
+            "activity": _truncate((coord_member or {}).get("activity"), 120),
+            "model": (coord_member or {}).get("model") or root_info.get("model"),
+            "unread": int((coord_member or {}).get("unread") or 0),
+            "step_count": int((coord_member or {}).get("step_count") or 0),
+            "session_id": (coord_member or {}).get("conversation_id")
+            or native_swarm.get("coordinator_conv_id")
+            or root_info.get("id"),
+        }
+        nodes.append(root_node)
+        node_ids.add(root_id)
+
+        non_coord_members = [
+            m
+            for m in members
+            if not (m.get("role") == "coordinator" or m.get("name") == "coordinator")
+        ]
+        member_by_name = {str(m.get("name") or ""): m for m in non_coord_members if m.get("name")}
+        assigned_to_thread: dict[str, str] = {}
+
+        for idx, t in enumerate(native_swarm.get("threads") or [], start=1):
+            if not isinstance(t, dict):
+                continue
+            tid = str(t.get("id") or f"t-{idx}").strip() or f"t-{idx}"
+            thread_node_id = f"thread:{tid}"
+            if thread_node_id in node_ids:
+                thread_node_id = f"thread:{tid}-{idx}"
+
+            thread_members: list[dict[str, Any]] = []
+            for mname in t.get("tasks") or []:
+                if isinstance(mname, str) and mname in member_by_name and mname not in assigned_to_thread:
+                    assigned_to_thread[mname] = thread_node_id
+                    thread_members.append(member_by_name[mname])
+
+            stage_status = _swarm_group_status(thread_members, mentioned_names)
+            thread_status = "working" if stage_status == "in_progress" else stage_status
+            non_util_members = [
+                m
+                for m in thread_members
+                if not (m.get("is_utility") or _is_utility_member(str(m.get("name") or "")))
+            ]
+            total_cnt = len(non_util_members)
+            done_cnt = sum(
+                1
+                for m in non_util_members
+                if m.get("status") != "working"
+                and (m.get("status") in ("killed", "done") or bool(m.get("completed_work")))
+            )
+            thread_subtitle = (
+                _tr(f"{done_cnt}/{total_cnt} 已完成", f"{done_cnt}/{total_cnt} done")
+                if total_cnt > 0
+                else _truncate(t.get("goal"), 80)
+            )
+            unread_src = non_util_members if non_util_members else thread_members
+            thread_unread = (
+                0
+                if thread_status == "done"
+                else sum(
+                    int(m.get("unread") or 0)
+                    for m in unread_src
+                    if m.get("status") not in ("killed", "done")
+                    and not (m.get("status") != "working" and bool(m.get("completed_work")))
+                )
+            )
+
+            nodes.append(
+                {
+                    "id": thread_node_id,
+                    "parent_id": root_id,
+                    "name": str(t.get("title") or tid),
+                    "subtitle": thread_subtitle,
+                    "kind": "thread",
+                    "status": thread_status,
+                    "completed_work": thread_status == "done",
+                    "task": _truncate(t.get("goal") or t.get("title") or tid, 120),
+                    "activity": None,
+                    "model": None,
+                    "unread": thread_unread,
+                    "step_count": sum(int(m.get("step_count") or 0) for m in thread_members),
+                    "session_id": None,
+                }
+            )
+            node_ids.add(thread_node_id)
+
+        parent_by_member: dict[str, str] = {}
+        for m in non_coord_members:
+            mname = str(m.get("name") or "")
+            if not mname:
+                continue
+            added_by = m.get("added_by")
+            if mname in assigned_to_thread:
+                parent_by_member[mname] = assigned_to_thread[mname]
+            elif isinstance(added_by, str) and added_by in member_by_name and added_by != mname:
+                parent_by_member[mname] = added_by
+            else:
+                parent_by_member[mname] = root_id
+
+        # Break any accidental cycle in added_by parent chains.
+        for mname in list(parent_by_member.keys()):
+            seen_chain: set[str] = {mname}
+            cur = parent_by_member[mname]
+            while cur in parent_by_member:
+                if cur in seen_chain:
+                    parent_by_member[mname] = root_id
+                    break
+                seen_chain.add(cur)
+                cur = parent_by_member[cur]
+
+        for m in non_coord_members:
+            mname = str(m.get("name") or "")
+            if not mname:
+                continue
+            raw_status = str(m.get("status") or "waiting")
+            completed = bool(m.get("completed_work")) or raw_status == "done"
+            if raw_status == "killed":
+                node_status = "killed"
+            elif raw_status == "working":
+                node_status = "working"
+            elif completed:
+                node_status = "done"
+            else:
+                node_status = raw_status
+
+            is_util = bool(m.get("is_utility")) or _is_utility_member(mname)
+            nodes.append(
+                {
+                    "id": mname,
+                    "parent_id": parent_by_member.get(mname, root_id),
+                    "name": mname,
+                    "subtitle": str(m.get("role") or "worker"),
+                    "kind": "utility" if is_util else "worker",
+                    "status": node_status,
+                    "completed_work": completed,
+                    "task": _truncate(m.get("task") or m.get("latest_brief"), 120),
+                    "activity": _truncate(m.get("activity"), 120),
+                    "model": m.get("model"),
+                    "unread": 0 if node_status == "killed" else int(m.get("unread") or 0),
+                    "step_count": int(m.get("step_count") or 0),
+                    "session_id": m.get("conversation_id"),
+                }
+            )
+            node_ids.add(mname)
+    else:
+        raw_root_id = str(root_info.get("id") or "root")
+        root_id = f"root:{raw_root_id}"
+        root_running = root_info.get("live_status") in ("running", "launching")
+        all_subs_done = bool(subagents) and all(s.get("status") == "done" for s in subagents)
+        root_status = "working" if root_running else ("done" if all_subs_done else "waiting")
+        nodes.append(
+            {
+                "id": root_id,
+                "parent_id": None,
+                "name": _truncate(root_info.get("title"), 40) or "Root",
+                "subtitle": root_info.get("title") or "Root Session",
+                "kind": "coordinator",
+                "status": root_status,
+                "completed_work": root_status == "done",
+                "task": None,
+                "activity": None,
+                "model": root_info.get("model"),
+                "unread": 0,
+                "step_count": 0,
+                "session_id": root_info.get("id"),
+            }
+        )
+        node_ids.add(root_id)
+
+    if subagents:
+        sub_id_set = {str(s.get("id") or "") for s in subagents if s.get("id")}
+        ordered_subs = sorted(subagents, key=lambda item: int(item.get("depth") or 1))
+        for s in ordered_subs:
+            sid = str(s.get("id") or "")
+            if not sid:
+                continue
+            raw_pid = s.get("parent_id")
+            parent_id = f"sub:{raw_pid}" if isinstance(raw_pid, str) and raw_pid in sub_id_set else root_id
+            sub_node_id = f"sub:{sid}"
+            st = str(s.get("status") or "waiting")
+            nodes.append(
+                {
+                    "id": sub_node_id,
+                    "parent_id": parent_id,
+                    "name": str(s.get("role") or "Subagent"),
+                    "subtitle": s.get("agent_type"),
+                    "kind": "subagent",
+                    "status": st,
+                    "completed_work": st == "done",
+                    "task": _truncate(s.get("task_summary"), 120),
+                    "activity": _truncate(s.get("latest_activity"), 120),
+                    "model": s.get("model"),
+                    "unread": 0,
+                    "step_count": 0,
+                    "session_id": sid,
+                }
+            )
+            node_ids.add(sub_node_id)
+
+    edges: list[dict[str, Any]] = [
+        {"from": n["parent_id"], "to": n["id"], "kind": "hierarchy"}
+        for n in nodes
+        if n["parent_id"] is not None
+    ]
+
+    if native_swarm is not None:
+        handoff_agg: dict[tuple[str, str], dict[str, Any]] = {}
+        for post in native_swarm.get("board") or []:
+            if not isinstance(post, dict):
+                continue
+            src = str(post.get("agent") or "")
+            if src not in node_ids:
+                continue
+            label, _ = _classify_post_handoff(post)
+            seen_targets: set[str] = set()
+            for dst in _post_target_mentions(post):
+                if not isinstance(dst, str) or dst == "all" or dst == src or dst in seen_targets:
+                    continue
+                if dst not in node_ids:
+                    continue
+                seen_targets.add(dst)
+                key = (src, dst)
+                if key not in handoff_agg:
+                    handoff_agg[key] = {
+                        "from": src,
+                        "to": dst,
+                        "kind": "handoff",
+                        "label": label,
+                        "count": 1,
+                    }
+                else:
+                    handoff_agg[key]["count"] += 1
+                    handoff_agg[key]["label"] = label
+        edges.extend(handoff_agg.values())
+
+    return {
+        "root_id": root_id,
+        "nodes": nodes,
+        "edges": edges,
+    }
+
+
+def _make_workflow_owner(m: dict[str, Any]) -> dict[str, Any]:
+    raw_status = str(m.get("status") or "waiting")
+    if raw_status == "killed":
+        st = "killed"
+    elif raw_status == "working":
+        st = "working"
+    elif m.get("completed_work"):
+        st = "done"
+    else:
+        st = raw_status
+    return {
+        "name": str(m.get("name") or "worker"),
+        "status": st,
+        "activity": _truncate(m.get("activity"), 100),
+        "session_id": m.get("conversation_id"),
+    }
+
+
+def build_workflow(
+    native_swarm: dict[str, Any] | None,
+    subagent_tree: dict[str, Any] | None,
+    *,
+    explicit_steps: list[dict[str, str]] | None = None,
+) -> dict[str, Any] | None:
+    """Build the ordered Workflow Flowchart steps, summary, and recent handoffs."""
+    subagents = list((subagent_tree or {}).get("subagents") or [])
+    if native_swarm is None and not subagents and not explicit_steps:
+        return None
+
+    root_info = dict((subagent_tree or {}).get("root") or {})
+    steps_raw: list[dict[str, Any]] = []
+    source: str
+
+    if explicit_steps:
+        source = "steps"
+        working_owners: list[dict[str, Any]] = []
+        if native_swarm is not None:
+            for m in native_swarm.get("members") or []:
+                if m.get("role") == "coordinator" or m.get("name") == "coordinator":
+                    continue
+                if m.get("status") == "working":
+                    working_owners.append(_make_workflow_owner(m))
+        for s in subagents:
+            if s.get("status") == "working":
+                working_owners.append(
+                    {
+                        "name": str(s.get("role") or "Subagent"),
+                        "status": "working",
+                        "activity": _truncate(s.get("latest_activity") or s.get("task_summary"), 100),
+                        "session_id": s.get("id"),
+                    }
+                )
+
+        for s in explicit_steps:
+            st = _normalize_step_status(s.get("status"))
+            owners = list(working_owners) if (st == "in_progress" and working_owners) else []
+            steps_raw.append(
+                {
+                    "title": str(s.get("title") or ""),
+                    "detail": _truncate(s.get("detail"), 120) if isinstance(s.get("detail"), str) else None,
+                    "status": st,
+                    "parallel": len(owners) > 1,
+                    "owners": owners,
+                }
+            )
+    elif native_swarm is not None:
+        source = "swarm_threads"
+        members = list(native_swarm.get("members") or [])
+        coord_member = next(
+            (m for m in members if m.get("role") == "coordinator" or m.get("name") == "coordinator"),
+            None,
+        )
+        non_coord = [
+            m
+            for m in members
+            if not (m.get("role") == "coordinator" or m.get("name") == "coordinator")
+        ]
+        member_by_name = {str(m.get("name") or ""): m for m in non_coord if m.get("name")}
+        mentioned_names = _board_mentioned_names(native_swarm)
+        has_brief = any(
+            isinstance(p, dict) and p.get("kind") == "brief"
+            for p in (native_swarm.get("board") or [])
+        )
+        coord_sid = (
+            (coord_member or {}).get("conversation_id")
+            or native_swarm.get("coordinator_conv_id")
+            or root_info.get("id")
+        )
+        goal = native_swarm.get("goal") if isinstance(native_swarm.get("goal"), dict) else {}
+        plan_done = len(non_coord) > 0 or has_brief
+        steps_raw.append(
+            {
+                "title": _tr("规划与任务派发", "Plan & Dispatch"),
+                "detail": _truncate(goal.get("line") or goal.get("title"), 120),
+                "status": "done" if plan_done else "in_progress",
+                "parallel": False,
+                "owners": [
+                    {
+                        "name": "coordinator",
+                        "status": "done" if plan_done else "working",
+                        "activity": _truncate((coord_member or {}).get("activity"), 100),
+                        "session_id": coord_sid,
+                    }
+                ],
+            }
+        )
+
+        middle_steps: list[dict[str, Any]] = []
+        threads = [t for t in (native_swarm.get("threads") or []) if isinstance(t, dict)]
+        if threads:
+            thread_entries: list[tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]] = []
+            for t in threads:
+                t_members = [
+                    member_by_name[n]
+                    for n in (t.get("tasks") or [])
+                    if isinstance(n, str) and n in member_by_name
+                ]
+                non_util = [
+                    m
+                    for m in t_members
+                    if not (m.get("is_utility") or _is_utility_member(str(m.get("name") or "")))
+                ]
+                thread_entries.append((t, t_members, non_util))
+
+            has_non_util_thread = any(
+                not (len(t_m) > 0 and len(nu) == 0) for _, t_m, nu in thread_entries
+            )
+            for idx, (t, t_members, non_util) in enumerate(thread_entries, start=1):
+                if has_non_util_thread and len(t_members) > 0 and len(non_util) == 0:
+                    continue
+                owners_src = non_util if non_util else t_members
+                st = _swarm_group_status(t_members, mentioned_names)
+                middle_steps.append(
+                    {
+                        "title": str(t.get("title") or t.get("id") or f"Thread {idx}"),
+                        "detail": _truncate(t.get("goal"), 120),
+                        "status": st,
+                        "parallel": len(owners_src) > 1,
+                        "owners": [_make_workflow_owner(m) for m in owners_src],
+                    }
+                )
+        else:
+            non_util_all = [
+                m
+                for m in non_coord
+                if not (m.get("is_utility") or _is_utility_member(str(m.get("name") or "")))
+            ]
+            verify_workers = [
+                m
+                for m in non_util_all
+                if _VERIFY_ROLE_RE.search(str(m.get("name") or ""))
+                or _VERIFY_ROLE_RE.search(str(m.get("role") or ""))
+            ]
+            verify_names = {str(m.get("name") or "") for m in verify_workers}
+            exec_workers = [m for m in non_util_all if str(m.get("name") or "") not in verify_names]
+
+            if exec_workers or not verify_workers:
+                middle_steps.append(
+                    {
+                        "title": _tr("并行执行与实现", "Parallel Execution"),
+                        "detail": _tr("Swarm 成员并行实现任务", "Parallel implementation by swarm workers"),
+                        "status": _swarm_group_status(exec_workers, mentioned_names),
+                        "parallel": len(exec_workers) > 1,
+                        "owners": [_make_workflow_owner(m) for m in exec_workers],
+                    }
+                )
+            if verify_workers:
+                middle_steps.append(
+                    {
+                        "title": _tr("测试与验收", "Verification"),
+                        "detail": _tr("独立核验与测试检查", "Independent verification and testing"),
+                        "status": _swarm_group_status(verify_workers, mentioned_names),
+                        "parallel": len(verify_workers) > 1,
+                        "owners": [_make_workflow_owner(m) for m in verify_workers],
+                    }
+                )
+
+        steps_raw.extend(middle_steps)
+
+        coord_done = bool(native_swarm.get("coordinator_done"))
+        all_mid_done = bool(middle_steps) and all(s["status"] == "done" for s in middle_steps)
+        coord_working = (coord_member or {}).get("status") == "working"
+        if coord_done:
+            final_status = "done"
+        elif all_mid_done and coord_working:
+            final_status = "in_progress"
+        else:
+            final_status = "pending"
+        steps_raw.append(
+            {
+                "title": _tr("汇总验收与交付", "Integration & Delivery"),
+                "detail": _tr("汇总结果并向用户交付", "Synthesize results and deliver"),
+                "status": final_status,
+                "parallel": False,
+                "owners": [
+                    {
+                        "name": "coordinator",
+                        "status": "done"
+                        if final_status == "done"
+                        else str((coord_member or {}).get("status") or "waiting"),
+                        "activity": _truncate((coord_member or {}).get("activity"), 100),
+                        "session_id": coord_sid,
+                    }
+                ],
+            }
+        )
+    else:
+        source = "subagent_waves"
+        root_title = _truncate(root_info.get("title"), 120)
+        steps_raw.append(
+            {
+                "title": _tr("主代理启动与派发", "Root Dispatch"),
+                "detail": root_title,
+                "status": "done",
+                "parallel": False,
+                "owners": [
+                    {
+                        "name": "root",
+                        "status": "done",
+                        "activity": None,
+                        "session_id": root_info.get("id"),
+                    }
+                ],
+            }
+        )
+
+        by_depth: dict[int, list[dict[str, Any]]] = {}
+        for s in subagents:
+            d = int(s.get("depth") or 1)
+            by_depth.setdefault(d, []).append(s)
+
+        for depth in sorted(by_depth.keys()):
+            wave = by_depth[depth]
+            statuses = [str(s.get("status") or "waiting") for s in wave]
+            if "working" in statuses:
+                w_status = "in_progress"
+            elif "blocked" in statuses:
+                w_status = "blocked"
+            elif "failed" in statuses:
+                w_status = "failed"
+            elif all(st == "done" for st in statuses):
+                w_status = "done"
+            else:
+                w_status = "waiting"
+            steps_raw.append(
+                {
+                    "title": _tr(f"第 {depth} 层子代理协作", f"Wave {depth} Subagents"),
+                    "detail": _truncate(
+                        ", ".join(str(s.get("role") or "Subagent") for s in wave[:4]), 120
+                    ),
+                    "status": w_status,
+                    "parallel": len(wave) > 1,
+                    "owners": [
+                        {
+                            "name": str(s.get("role") or "Subagent"),
+                            "status": str(s.get("status") or "waiting"),
+                            "activity": _truncate(
+                                s.get("latest_activity") or s.get("task_summary"), 100
+                            ),
+                            "session_id": s.get("id"),
+                        }
+                        for s in wave
+                    ],
+                }
+            )
+
+        root_running = root_info.get("live_status") in ("running", "launching")
+        all_subs_done = all(s.get("status") == "done" for s in subagents)
+        if all_subs_done and not root_running:
+            final_status = "done"
+        elif all_subs_done and root_running:
+            final_status = "in_progress"
+        else:
+            final_status = "pending"
+        steps_raw.append(
+            {
+                "title": _tr("主代理汇总交付", "Root Synthesis & Delivery"),
+                "detail": root_title,
+                "status": final_status,
+                "parallel": False,
+                "owners": [
+                    {
+                        "name": "root",
+                        "status": "done"
+                        if final_status == "done"
+                        else ("working" if root_running else "waiting"),
+                        "activity": None,
+                        "session_id": root_info.get("id"),
+                    }
+                ],
+            }
+        )
+
+    steps: list[dict[str, Any]] = []
+    counts = {
+        "done": 0,
+        "in_progress": 0,
+        "waiting": 0,
+        "blocked": 0,
+        "pending": 0,
+        "failed": 0,
+    }
+    for idx, raw_step in enumerate(steps_raw, start=1):
+        st = raw_step["status"]
+        if st in counts:
+            counts[st] += 1
+        steps.append(
+            {
+                "id": f"step-{idx}",
+                "index": idx,
+                "title": raw_step["title"],
+                "detail": raw_step.get("detail"),
+                "status": st,
+                "parallel": bool(raw_step.get("parallel")),
+                "owners": list(raw_step.get("owners") or []),
+            }
+        )
+
+    total = len(steps)
+    percent = round(counts["done"] * 100 / total) if total > 0 else 0
+    current_step = (
+        next((s for s in steps if s["status"] == "in_progress"), None)
+        or next((s for s in steps if s["status"] in ("blocked", "waiting", "failed")), None)
+        or next((s for s in steps if s["status"] == "pending"), None)
+        or (steps[-1] if steps else None)
+    )
+
+    handoffs: list[dict[str, Any]] = []
+    if native_swarm is not None:
+        for post in native_swarm.get("board") or []:
+            if not isinstance(post, dict):
+                continue
+            src = str(post.get("agent") or "unknown")
+            _, h_kind = _classify_post_handoff(post)
+            snippet = _truncate(post.get("text"), 100) or ""
+            seen_targets: set[str] = set()
+            for dst in _post_target_mentions(post):
+                if not isinstance(dst, str) or dst == "all" or dst == src or dst in seen_targets:
+                    continue
+                seen_targets.add(dst)
+                handoffs.append(
+                    {
+                        "seq": post.get("seq"),
+                        "from": src,
+                        "to": dst,
+                        "kind": h_kind,
+                        "snippet": snippet,
+                        "time": post.get("time"),
+                    }
+                )
+
+    return {
+        "source": source,
+        "summary": {
+            "total": total,
+            "done": counts["done"],
+            "in_progress": counts["in_progress"],
+            "waiting": counts["waiting"],
+            "blocked": counts["blocked"],
+            "pending": counts["pending"],
+            "failed": counts["failed"],
+            "percent": percent,
+            "current_step_index": current_step["index"] if current_step else None,
+            "current_step_title": current_step["title"] if current_step else None,
+        },
+        "steps": steps,
+        "handoffs": handoffs[-20:],
+    }
+
+
 def load_session_swarm_payload(
     conversation_store: Any,
     conv: Any,
@@ -940,9 +1828,11 @@ def load_session_swarm_payload(
 
     brain_roots = _candidate_brain_roots(root)
     native_swarm = _find_native_swarm_for_conversation(root, brain_roots=brain_roots)
+    conv_brain_roots: list[Path] = []
     if native_swarm is None and conv.id != root.id:
+        conv_brain_roots = _candidate_brain_roots(conv)
         native_swarm = _find_native_swarm_for_conversation(
-            conv, brain_roots=_candidate_brain_roots(conv)
+            conv, brain_roots=conv_brain_roots
         )
 
     subagent_tree = build_subagent_tree(conversation_store, root)
@@ -967,6 +1857,27 @@ def load_session_swarm_payload(
     else:
         mode = "none"
 
+    org_chart: dict[str, Any] | None = None
+    workflow: dict[str, Any] | None = None
+    if mode != "none":
+        step_roots = list(brain_roots)
+        for p in conv_brain_roots:
+            if p not in step_roots:
+                step_roots.append(p)
+        labels = getattr(root, "labels", None) or {}
+        step_cids: list[str] = []
+        for cand in (
+            native_swarm.get("coordinator_conv_id") if native_swarm else None,
+            getattr(root, "external_session_id", None),
+            labels.get("omnigent.antigravity_native.subagent_cascade_id"),
+            getattr(root, "id", None),
+        ):
+            if isinstance(cand, str) and cand and cand not in step_cids:
+                step_cids.append(cand)
+        explicit_steps = extract_latest_update_steps(step_roots, step_cids)
+        org_chart = build_org_chart(native_swarm, subagent_tree)
+        workflow = build_workflow(native_swarm, subagent_tree, explicit_steps=explicit_steps)
+
     return {
         "ok": True,
         "scope": "session",
@@ -979,4 +1890,6 @@ def load_session_swarm_payload(
         "total_count": sub_total + swarm_total,
         "native_swarm": native_swarm,
         "subagent_tree": subagent_tree,
+        "org_chart": org_chart,
+        "workflow": workflow,
     }

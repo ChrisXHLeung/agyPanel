@@ -10,7 +10,7 @@ Three independent, composable PEP-517 plugins for [Omnigent](https://github.com/
 | --- | --- | --- | --- | --- |
 | `om-plugin-agy-quota` | `0.1.1` | Shows the Antigravity CLI 5-hour and weekly quota (singleflight + TTL cache) as a dock pill with a detailed quota popover | `GET /v1/usage/quota`<br>`GET /v1/usage/om-agy-quota.js` | `om-plugin-agy-quota` |
 | `om-plugin-agy-model-switcher` | `0.1.1` | Inspects the current Antigravity native session and its active model; switches the model live through `tmux`, or saves `model_override` for the next launch when the session is asleep | `GET /v1/usage/agy-models`<br>`GET /v1/usage/agy-session/{session_id}`<br>`POST /v1/usage/agy-session/{session_id}/model`<br>`GET /v1/usage/om-agy-model-switcher.js` | `om-plugin-agy-model-switcher` |
-| `om-plugin-agy-swarm-panel` | `0.1.1` | Read-only view of Antigravity native `/swarm` coordination (`plan.json`, `members.json`, `board.jsonl`, member transcripts) and the subagent tree, in a 420px right-side drawer | `GET /v1/usage/swarm`<br>`GET /v1/usage/om-agy-swarm-panel.js` | `om-plugin-agy-swarm-panel` |
+| `om-plugin-agy-swarm-panel` | `0.2.0` | Read-only view of Antigravity native `/swarm` coordination (`plan.json`, `members.json`, `board.jsonl`, `update_steps`, member transcripts) and the subagent tree: right-edge draggable tab, resizable non-blocking right drawer with Workflow Flowchart / Details / Board, plus an independent pop-out auto-fit SVG Organization Chart | `GET /v1/usage/swarm`<br>`GET /v1/usage/om-agy-swarm-panel.js` | `om-plugin-agy-swarm-panel` |
 
 > Requirements: Python `>= 3.12` and `fastapi >= 0.110` (the Omnigent runtime environment already provides both).
 
@@ -34,7 +34,7 @@ All build artifacts are committed under `dist/` and can be downloaded from GitHu
 | --- | --- | --- |
 | `om-plugin-agy-quota` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1.tar.gz |
 | `om-plugin-agy-model-switcher` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1.tar.gz |
-| `om-plugin-agy-swarm-panel` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1.tar.gz |
+| `om-plugin-agy-swarm-panel` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.2.0-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.2.0.tar.gz |
 
 ---
 
@@ -58,7 +58,7 @@ OMNIGENT_BIN="$HOME/.local/share/uv/tools/omnigent/bin"
 uv pip install --python /path/to/omnigent/bin/python \
   https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1-py3-none-any.whl \
   https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1-py3-none-any.whl \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1-py3-none-any.whl
+  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.2.0-py3-none-any.whl
 ```
 
 Or install only the plugins you need:
@@ -71,7 +71,7 @@ uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHL
 uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1-py3-none-any.whl
 
 # agy-swarm-panel only
-uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1-py3-none-any.whl
+uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.2.0-py3-none-any.whl
 ```
 
 #### With `pip install`
@@ -81,7 +81,7 @@ uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHL
 /path/to/omnigent/bin/python -m pip install \
   https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1-py3-none-any.whl \
   https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1-py3-none-any.whl \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1-py3-none-any.whl
+  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.2.0-py3-none-any.whl
 ```
 
 ### 3. Option B: install from Git subdirectories

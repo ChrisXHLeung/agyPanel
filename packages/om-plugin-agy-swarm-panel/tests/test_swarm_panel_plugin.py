@@ -417,16 +417,33 @@ class SwarmRoutesAndWidgetTests(unittest.TestCase):
         self.assertEqual(not_mod.status_code, 304)
 
         js = res.text
+        self.assertNotIn("omnigent-omplugin-dock", js)
+        self.assertNotIn(".swarm-backdrop", js)
+        self.assertNotIn("swarmLayout", js)
         for token in (
             "window.__OM_PLUGIN_AGY_SWARM_PANEL__",
-            "omnigent-omplugin-dock",
             "om-plugin-slot-agy-swarm-panel",
             "om-plugin-overlay-agy-swarm-panel",
-            "omnigent:omplugin-dock-pos",
-            'aside[aria-label="Conversations"]',
+            "omnigent:omplugin-swarm-tab-y",
+            "omnigent:omplugin-swarm-drawer-width",
             "/v1/usage/swarm",
+            "http://www.w3.org/2000/svg",
+            "renderOrgChart",
+            "renderOrgModal",
+            "renderOrgChartQuickCard",
+            "renderWorkflowDiagram",
+            "renderProgressSummary",
+            "wrapSvgText",
+            ".swarm-tab",
+            ".drawer-resize-handle",
+            ".org-launch-card",
+            ".org-modal-backdrop",
+            ".org-modal",
+            ".org-modal.fullscreen",
+            'let swarmSubTab = "flow"',
         ):
             self.assertIn(token, js)
+        self.assertNotIn("innerHTML", js)
 
         with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as fh:
             fh.write(js)
@@ -436,6 +453,396 @@ class SwarmRoutesAndWidgetTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
         finally:
             js_path.unlink(missing_ok=True)
+
+    def test_widget_dom_smoke_org_workflow_wide_and_fallback(self) -> None:
+        smoke_js = r"""
+const assert = require("assert");
+const vm = require("vm");
+
+function makeElement(tag, ns) {
+  const el = {
+    tagName: tag,
+    namespaceURI: ns || null,
+    children: [],
+    attributes: {},
+    style: {},
+    dataset: {},
+    listeners: {},
+    _className: "",
+    _text: "",
+    id: "",
+    title: "",
+    type: "",
+    href: "",
+    disabled: false,
+    scrollTop: 0,
+    scrollLeft: 0,
+    shadowRoot: null,
+    get className() { return this._className; },
+    set className(v) { this._className = String(v || ""); },
+    classList: null,
+    setAttribute(k, v) {
+      this.attributes[k] = String(v);
+      if (k === "class") this._className = String(v);
+    },
+    getAttribute(k) { return this.attributes[k]; },
+    addEventListener(evt, fn) {
+      if (!this.listeners[evt]) this.listeners[evt] = [];
+      this.listeners[evt].push(fn);
+    },
+    dispatchEvent(evt, payload) {
+      const list = this.listeners[evt] || [];
+      for (const fn of list) fn(payload || { stopPropagation() {}, preventDefault() {} });
+    },
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n == null) continue;
+        this.children.push(typeof n === "string" ? { nodeType: 3, textContent: n } : n);
+      }
+    },
+    appendChild(n) { this.append(n); return n; },
+    contains(n) { return this.children.includes(n); },
+    attachShadow() {
+      const sr = makeElement("#shadow");
+      this.shadowRoot = sr;
+      return sr;
+    },
+    getBoundingClientRect() { return { left: 10, top: 300, width: 520, height: 36, bottom: 336 }; },
+    querySelector(sel) { return findOne(this, sel); },
+    querySelectorAll(sel) { return findAll(this, sel); },
+  };
+  el.classList = {
+    add(c) {
+      const parts = new Set(el._className.split(/\s+/).filter(Boolean));
+      parts.add(c);
+      el._className = Array.from(parts).join(" ");
+    },
+    remove(c) {
+      el._className = el._className.split(/\s+/).filter((x) => x && x !== c).join(" ");
+    },
+    toggle(c, force) {
+      const has = this.contains(c);
+      const next = force === undefined ? !has : Boolean(force);
+      if (next) this.add(c); else this.remove(c);
+      return next;
+    },
+    contains(c) { return el._className.split(/\s+/).filter(Boolean).includes(c); },
+  };
+  Object.defineProperty(el, "textContent", {
+    get() {
+      if (this.children.length === 0) return this._text;
+      return this.children.map((c) => c.textContent || "").join("");
+    },
+    set(v) {
+      this._text = String(v ?? "");
+      this.children = [];
+    },
+  });
+  return el;
+}
+
+function matchesSelector(el, sel) {
+  if (!el || !el.tagName) return false;
+  if (sel.startsWith(".")) {
+    const classes = (el._className || "").split(/\s+/).filter(Boolean);
+    return sel.slice(1).split(".").every((c) => classes.includes(c));
+  }
+  return el.tagName === sel;
+}
+
+function findAll(root, sel, out = []) {
+  for (const c of root.children || []) {
+    if (matchesSelector(c, sel)) out.push(c);
+    if (c.shadowRoot) findAll(c.shadowRoot, sel, out);
+    findAll(c, sel, out);
+  }
+  return out;
+}
+
+function findOne(root, sel) {
+  return findAll(root, sel)[0] || null;
+}
+
+function findById(root, id) {
+  if (!root) return null;
+  if (root.id === id) return root;
+  for (const c of root.children || []) {
+    const hit = findById(c, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+const storage = new Map();
+const body = makeElement("body");
+
+let nextPayload = {
+  ok: true,
+  has_data: true,
+  mode: "both",
+  fetched_at: new Date().toISOString(),
+  native_swarm: {
+    title: "Test Swarm",
+    board_total: 1,
+    counts: { working: 1, waiting: 1, killed: 0 },
+    board: [{ seq: 1, agent: "coordinator", text: "@frontend build", time: 1700000000 }],
+    members: [{ name: "frontend", role: "worker", status: "working", task: "UI", activity: "Rendering", unread: 0, step_count: 3 }],
+    threads: [{ id: "t1", title: "UI", goal: "Diagrams", tasks: ["frontend"] }],
+  },
+  subagent_tree: { counts: { total: 1, working: 1, waiting: 0, blocked: 0, done: 0, failed: 0 }, subagents: [] },
+  org_chart: {
+    root_id: "coordinator",
+    nodes: [
+      { id: "coordinator", parent_id: null, name: "Coordinator", subtitle: "Lead", kind: "coordinator", status: "working", completed_work: false, task: "Orchestrate parallel frontend and backend tasks across the swarm", activity: "Running", model: "Neon", unread: 0, step_count: 5, session_id: "sess-root" },
+      { id: "frontend", parent_id: "coordinator", name: "frontend", subtitle: "worker", kind: "worker", status: "working", completed_work: false, task: "Build auto-fit SVG org chart with wrapped task lines", activity: "Editing SVG", model: "Neon", unread: 2, step_count: 2, session_id: "sess-fe" },
+      { id: "backend", parent_id: "coordinator", name: "backend", subtitle: "worker", kind: "worker", status: "killed", completed_work: true, task: "Fix completed_work and unread flags in service", activity: "Done", model: "Neon", unread: 5, step_count: 4, session_id: "sess-be" },
+      { id: "aborted", parent_id: "coordinator", name: "aborted", subtitle: "worker", kind: "worker", status: "killed", completed_work: false, task: "Cancelled exploratory task", activity: "Stopped", model: "Neon", unread: 4, step_count: 1, session_id: null },
+    ],
+    edges: [
+      { from: "coordinator", to: "frontend", kind: "hierarchy" },
+      { from: "coordinator", to: "backend", kind: "hierarchy" },
+      { from: "coordinator", to: "aborted", kind: "hierarchy" },
+      { from: "coordinator", to: "frontend", kind: "handoff", label: "brief", count: 1 },
+      { from: "backend", to: "coordinator", kind: "[done]", label: "[done]", count: 1 },
+    ],
+  },
+  workflow: {
+    source: "steps",
+    summary: { total: 2, done: 1, in_progress: 1, waiting: 0, blocked: 0, pending: 0, failed: 0, percent: 50, current_step_index: 2, current_step_title: "Render SVG" },
+    steps: [
+      { id: "s1", index: 1, title: "Plan API", detail: "Define schema", status: "done", parallel: false, owners: [{ name: "backend", status: "done", activity: "", session_id: null }] },
+      { id: "s2", index: 2, title: "Render SVG", detail: "Org & Flow", status: "in_progress", parallel: true, owners: [{ name: "frontend", status: "working", activity: "Building chart", session_id: "sess-fe" }, { name: "verifier", status: "waiting", activity: "", session_id: null }] },
+    ],
+    handoffs: [{ seq: 1, from: "coordinator", to: "frontend", kind: "brief", snippet: "Add diagrams", time: 1700000010 }],
+  },
+};
+
+const docListeners = {};
+const winListeners = {};
+const documentMock = {
+  readyState: "complete",
+  body,
+  createElement: (tag) => makeElement(tag, null),
+  createElementNS: (ns, tag) => makeElement(tag, ns),
+  createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+  getElementById: (id) => findById(body, id),
+  querySelector: () => null,
+  addEventListener: (evt, fn) => {
+    if (!docListeners[evt]) docListeners[evt] = [];
+    docListeners[evt].push(fn);
+  },
+  dispatchEvent: (evt, payload) => {
+    for (const fn of docListeners[evt] || []) fn(payload || {});
+  },
+  visibilityState: "visible",
+};
+
+const sandbox = {
+  window: null,
+  document: documentMock,
+  navigator: { languages: ["en-US"], language: "en-US" },
+  location: { pathname: "/c/sess-root", search: "" },
+  history: { pushState: () => {}, replaceState: () => {} },
+  localStorage: {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  },
+  requestAnimationFrame: (fn) => fn(),
+  setInterval: () => 1,
+  setTimeout,
+  URLSearchParams,
+  fetch: async () => ({ status: 200, json: async () => nextPayload }),
+  innerWidth: 1280,
+  innerHeight: 800,
+  getComputedStyle: () => ({ display: "none", visibility: "hidden" }),
+  console,
+  Math, Date, Number, String, Boolean, Array, Map, Set, Object, JSON, Error,
+};
+sandbox.window = sandbox;
+sandbox.window.addEventListener = (evt, fn) => {
+  if (!winListeners[evt]) winListeners[evt] = [];
+  winListeners[evt].push(fn);
+};
+sandbox.window.dispatchEvent = (evt, payload) => {
+  for (const fn of winListeners[evt] || []) fn(payload || {});
+};
+
+(async () => {
+  vm.runInNewContext(process.env.WIDGET_JS, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  const dock = findById(body, "omnigent-omplugin-dock");
+  assert.strictEqual(dock, null, "Swarm should NOT mount into bottom-left dock");
+  const slot = findById(body, "om-plugin-slot-agy-swarm-panel");
+  const overlay = findById(body, "om-plugin-overlay-agy-swarm-panel");
+  assert(slot && overlay, "Hosts should be mounted directly on body");
+
+  const tab = findOne(slot.shadowRoot, ".swarm-tab");
+  assert(tab, "Right-edge Swarm tab should exist");
+  assert(tab.textContent.includes("‹"), "Closed tab should show left chevron");
+
+  // Vertical drag along right edge persists Y and ignores click
+  tab.dispatchEvent("pointerdown", { button: 0, pointerId: 1, clientX: 1260, clientY: 300 });
+  sandbox.window.dispatchEvent("pointermove", { pointerId: 1, clientX: 1260, clientY: 380 });
+  sandbox.window.dispatchEvent("pointerup", { pointerId: 1, clientX: 1260, clientY: 380 });
+  assert(storage.has("omnigent:omplugin-swarm-tab-y"), "Dragging tab should persist Y position");
+  tab.dispatchEvent("click", { stopPropagation() {}, preventDefault() {} });
+  const drawerPre = findOne(overlay.shadowRoot, ".drawer");
+  assert(!drawerPre.classList.contains("open"), "Click immediately after drag should be ignored");
+
+  // Normal click opens non-blocking right-side drawer (NO modal backdrop) defaulting to "flow"
+  tab.dispatchEvent("click", { stopPropagation() {}, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const drawer = findOne(overlay.shadowRoot, ".drawer");
+  const blockingBackdrop = findOne(overlay.shadowRoot, ".swarm-backdrop");
+  const orgBackdrop = findOne(overlay.shadowRoot, ".org-modal-backdrop");
+  const orgModal = findOne(overlay.shadowRoot, ".org-modal");
+  assert.strictEqual(blockingBackdrop, null, "Drawer must NOT have a blocking .swarm-backdrop");
+  assert(drawer && drawer.classList.contains("open"), "Right drawer should open");
+  assert(orgBackdrop && !orgBackdrop.classList.contains("open"), "Org modal backdrop should remain closed initially");
+  assert(orgModal && !orgModal.classList.contains("open"), "Org modal should remain closed initially");
+  assert(tab.textContent.includes("›"), "Open tab should show right chevron");
+
+  // Default "flow" tab shows Workflow Flowchart + Org Chart quick-launch card, NOT wide inline SVG org chart
+  const activeSeg = findAll(drawer, ".seg-btn").find((b) => b.classList.contains("active") && b.textContent === "Workflow");
+  assert(activeSeg, "Default session sub-tab should be Workflow");
+  assert(findOne(drawer, ".prog-wrap"), "Workflow progress summary should render");
+  const launchCard = findOne(drawer, ".org-launch-card");
+  assert(launchCard, "Org chart quick-launch card should render in Workflow tab");
+  assert(launchCard.textContent.includes("Organization chart · 4 nodes"), "Quick-launch card should show node count");
+  assert(drawer.textContent.includes("Workflow flowchart"), "Vertical Workflow Flowchart should render in Workflow tab");
+  assert.strictEqual(findOne(drawer, ".org-viewport"), null, "Wide SVG org chart must NOT render inline inside narrow drawer");
+  assert.strictEqual(findAll(drawer, ".org-node").length, 0, "Org nodes must NOT render inside narrow drawer");
+
+  // Left-edge resize handle works within 380..760 and persists width
+  const resizeHandle = findOne(drawer, ".drawer-resize-handle");
+  assert(resizeHandle, "Drawer should render left-edge resize handle");
+  resizeHandle.dispatchEvent("pointerdown", { button: 0, pointerId: 2, clientX: 840, stopPropagation() {}, preventDefault() {} });
+  sandbox.window.dispatchEvent("pointermove", { pointerId: 2, clientX: 680 });
+  sandbox.window.dispatchEvent("pointerup", { pointerId: 2, clientX: 680 });
+  assert.strictEqual(storage.get("omnigent:omplugin-swarm-drawer-width"), "680");
+
+  // Clicking Expand org chart button opens .org-modal + .org-modal-backdrop
+  const expandBtn = findOne(launchCard, ".org-expand-btn");
+  assert(expandBtn && expandBtn.textContent.includes("Expand org chart"), "Expand org chart button should exist");
+  expandBtn.dispatchEvent("click");
+  assert(orgBackdrop.classList.contains("open"), "Org modal backdrop should open");
+  assert(orgModal.classList.contains("open"), "Org modal should open");
+  assert(drawer.classList.contains("open"), "Right drawer should stay open behind org modal");
+  const headerOrgBtn = findOne(drawer, ".org-header-btn");
+  assert(headerOrgBtn && headerOrgBtn.classList.contains("active"), "Drawer header Org chart button should highlight active");
+
+  // Org chart SVG checks inside .org-modal: auto-fit, arrowheads, 224x86 cards, tspans, completed_work, unread rules
+  const orgSvg = findAll(findOne(orgModal, ".org-viewport"), "svg")[0];
+  assert(orgSvg, "Org chart SVG should exist inside .org-modal");
+  assert.strictEqual(orgSvg.namespaceURI, "http://www.w3.org/2000/svg");
+  assert.strictEqual(orgSvg.style.width, "100%", "Auto-fit should size SVG width to 100%");
+  assert.strictEqual(orgSvg.style.height, "auto", "Auto-fit should size SVG height to auto");
+  assert.strictEqual(orgSvg.getAttribute("preserveAspectRatio"), "xMidYMid meet");
+  assert(findAll(orgSvg, "marker").length >= 2, "Should include SVG arrowhead markers");
+
+  const orgNodes = findAll(orgModal, ".org-node");
+  assert.strictEqual(orgNodes.length, 4, "Should render 4 org nodes inside .org-modal");
+  for (const nodeEl of orgNodes) {
+    const bg = findOne(nodeEl, ".org-node-bg");
+    assert.strictEqual(bg.getAttribute("width"), "224");
+    assert.strictEqual(bg.getAttribute("height"), "86");
+  }
+
+  const feNode = orgNodes[1];
+  const feTspans = findAll(feNode, "tspan");
+  assert.strictEqual(feTspans.length, 2, "Frontend task should wrap into 2 <tspan> lines");
+  assert(!feNode.textContent.includes("worker"), "Card should not show generic 'worker' subtitle");
+  assert(feNode.textContent.includes("· 2 unread"), "Working node should show formatted unread count");
+
+  const beNode = orgNodes[2];
+  assert(beNode.textContent.includes("✓ Done"), "Completed killed worker should show Done");
+  assert(!beNode.textContent.includes("Terminated"), "Completed killed worker should not show Terminated");
+  assert(!beNode.textContent.includes("5 unread") && !beNode.textContent.includes("· 5"), "Killed worker must not show unread count");
+
+  const abortedNode = orgNodes[3];
+  assert(abortedNode.textContent.includes("Terminated"), "Incomplete killed worker should show Terminated");
+  assert(!abortedNode.textContent.includes("4 unread") && !abortedNode.textContent.includes("· 4"), "Incomplete killed worker must not show unread count");
+
+  // Manual zoom inside .org-modal switches out of auto-fit and enables pannable viewport
+  const zoomInBtn = findAll(orgModal, ".btn-xs").find((b) => b.textContent === "+");
+  assert(zoomInBtn, "Zoom in button should exist in org modal toolbar");
+  zoomInBtn.dispatchEvent("click");
+  const zoomedSvg = findAll(findOne(orgModal, ".org-viewport"), "svg")[0];
+  assert(Number(zoomedSvg.getAttribute("width")) > 0, "Manual zoom should set numeric SVG width");
+  assert(findOne(orgModal, ".org-viewport.pannable"), "Manual zoom should enable pannable viewport");
+  const fitBtn = findAll(orgModal, ".btn-xs").find((b) => b.textContent === "Fit");
+  fitBtn.dispatchEvent("click");
+  assert(findOne(orgModal, ".org-viewport.autofit"), "Fit button should restore auto-fit mode");
+
+  // Fullscreen toggle inside .org-modal
+  const fullBtn = findAll(orgModal, ".btn-xs").find((b) => b.textContent.includes("Full"));
+  assert(fullBtn, "Full toggle button should exist in org modal toolbar");
+  fullBtn.dispatchEvent("click");
+  assert(orgModal.classList.contains("fullscreen"), "Org modal should enter fullscreen mode");
+  const exitFullBtn = findAll(orgModal, ".btn-xs").find((b) => b.textContent.includes("Exit full"));
+  assert(exitFullBtn, "Exit full button should appear in fullscreen mode");
+  exitFullBtn.dispatchEvent("click");
+  assert(!orgModal.classList.contains("fullscreen"), "Clicking again should exit fullscreen mode");
+
+  // Click node to inspect in .org-modal bottom inspector
+  findAll(orgModal, ".org-node")[1].dispatchEvent("click");
+  const inspector = findOne(orgModal, ".org-inspector");
+  assert(inspector && inspector.textContent.includes("Build auto-fit SVG org chart"), "Inspector should display clicked node task");
+  assert(inspector.textContent.includes("View session"), "Inspector should include session link");
+
+  // Clicking org-modal backdrop closes ONLY org modal, leaving drawer open
+  orgBackdrop.dispatchEvent("click");
+  assert(!orgModal.classList.contains("open"), "Backdrop click should close org modal");
+  assert(!orgBackdrop.classList.contains("open"), "Backdrop should hide");
+  assert(drawer.classList.contains("open"), "Right drawer should remain open after closing org modal");
+
+  // Re-open via drawer header button, then test 2-step Esc key priority
+  findOne(drawer, ".org-header-btn").dispatchEvent("click");
+  assert(orgModal.classList.contains("open"), "Header Org chart button should reopen org modal");
+  documentMock.dispatchEvent("keydown", { key: "Escape" });
+  assert(!orgModal.classList.contains("open"), "First Escape should close ONLY org modal");
+  assert(drawer.classList.contains("open"), "Right drawer should remain open after first Escape");
+  documentMock.dispatchEvent("keydown", { key: "Escape" });
+  assert(!drawer.classList.contains("open"), "Second Escape should close the right drawer");
+
+  // Re-open drawer and check Details / Board / fallback payload
+  tab.dispatchEvent("click", { stopPropagation() {}, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 20));
+  assert(drawer.classList.contains("open"), "Tab click should reopen right drawer");
+
+  const detailsBtn = findAll(drawer, ".seg-btn").find((b) => b.textContent === "Details");
+  assert(detailsBtn, "Details tab should exist");
+  detailsBtn.dispatchEvent("click");
+  assert(drawer.textContent.includes("UI"), "Details tab should show threads/members");
+
+  const boardBtn = findAll(drawer, ".seg-btn").find((b) => b.textContent === "Board (1)");
+  assert(boardBtn, "Board tab should exist");
+  boardBtn.dispatchEvent("click");
+  assert(drawer.textContent.includes("@frontend"), "Board tab should render board posts");
+
+  const flowBtn = findAll(drawer, ".seg-btn").find((b) => b.textContent === "Workflow");
+  assert(flowBtn, "Workflow tab should exist");
+  flowBtn.dispatchEvent("click");
+
+  // Fallback check on older payload missing org_chart & workflow
+  nextPayload = { ok: true, has_data: true, mode: "swarm", native_swarm: { title: "Old", board_total: 0, counts: {}, members: [], threads: [] } };
+  const refreshBtn = findAll(drawer, ".btn").find((b) => b.textContent === "Refresh");
+  refreshBtn.dispatchEvent("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert(drawer.textContent.includes("Diagram data unavailable"), "Should degrade gracefully on missing diagram payload");
+  assert.strictEqual(findOne(drawer, ".org-header-btn"), null, "Header org chart button should hide when org_chart has no nodes");
+  console.log("SMOKE_OK");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        env = dict(os.environ, WIDGET_JS=widget.SWARM_WIDGET_JS)
+        proc = subprocess.run(["node", "-e", smoke_js], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        self.assertIn("SMOKE_OK", proc.stdout)
 
 
 class InstallerAndCliTests(unittest.TestCase):
