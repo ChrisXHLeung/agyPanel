@@ -1,0 +1,294 @@
+"""FastAPI routes for the AGY model switcher plugin."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
+
+from . import service as _service
+from .service import (
+    _MODEL_ID_RE,
+    AgyModelsService,
+    AgySessionBusyError,
+    _is_antigravity_conversation,
+    _match_model_entry,
+    _user_can_access_conversation,
+)
+from .widget import MODEL_SWITCHER_WIDGET_BYTES, MODEL_SWITCHER_WIDGET_ETAG
+
+
+def _require_user(request: Request, auth_provider: Any) -> str | None:
+    """Delegate auth enforcement to omnigent when available, else fail closed."""
+    try:
+        from omnigent.server.routes._auth_helpers import require_user as _omnigent_require_user
+
+        return _omnigent_require_user(request, auth_provider)
+    except ImportError:
+        if auth_provider is None:
+            return None
+        user_id = auth_provider.get_user_id(request)
+        if user_id is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        return user_id
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if header is None:
+        return False
+    candidates = (item.strip().removeprefix("W/") for item in header.split(","))
+    return any(item in {etag, "*"} for item in candidates)
+
+
+def register_routes(
+    router: APIRouter,
+    *,
+    auth_provider: Any = None,
+    conversation_store: Any = None,
+    models_service: AgyModelsService | None = None,
+    model_injector: Callable[[Path, str], None] | None = None,
+) -> None:
+    """Attach AGY model catalog, session inspection, switch, and widget routes."""
+    catalog_service = models_service or AgyModelsService()
+    switch_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+
+    def _session_switch_lock(session_id: str) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        entry = switch_locks.get(session_id)
+        if entry is None or entry[0] is not loop:
+            lock = asyncio.Lock()
+            switch_locks[session_id] = (loop, lock)
+            return lock
+        return entry[1]
+
+    @router.get("/usage/agy-models")
+    async def get_agy_models(
+        request: Request,
+        refresh: bool = Query(default=False),
+    ) -> JSONResponse:
+        """Return cached or freshly fetched AGY CLI models."""
+        _require_user(request, auth_provider)
+        payload = await catalog_service.get_models(refresh=refresh)
+        return JSONResponse(
+            content=payload,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/usage/agy-session/{session_id}")
+    async def get_agy_session(
+        request: Request,
+        session_id: str,
+    ) -> JSONResponse:
+        """Inspect whether *session_id* is an Antigravity session and its active model."""
+        user_id = _require_user(request, auth_provider)
+        if conversation_store is None:
+            return JSONResponse(
+                content={"is_antigravity": False, "session_id": session_id},
+                headers={"Cache-Control": "no-store"},
+            )
+        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        if conv is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": "Session not found"},
+                headers={"Cache-Control": "no-store"},
+            )
+        allowed = await asyncio.to_thread(
+            _user_can_access_conversation, conversation_store, conv, user_id
+        )
+        if not allowed:
+            return JSONResponse(
+                status_code=403,
+                content={"error": "Forbidden"},
+                headers={"Cache-Control": "no-store"},
+            )
+        if not _is_antigravity_conversation(conv):
+            return JSONResponse(
+                content={"is_antigravity": False, "session_id": session_id},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        tmux_state = await asyncio.to_thread(_service._inspect_agy_session_tmux, conv)
+        cached_models = catalog_service.peek_cached_models()
+        if not cached_models:
+            catalog_res = await catalog_service.get_models()
+            cached_models = list(catalog_res.get("models") or [])
+
+        if tmux_state["live"]:
+            candidates = (
+                conv.reported_model,
+                conv.model_override,
+                tmux_state["pane_model_hint"],
+            )
+        else:
+            candidates = (
+                conv.model_override,
+                conv.reported_model,
+            )
+        matched = _match_model_entry(cached_models, *candidates)
+        current_model = (
+            matched["display_name"]
+            if matched is not None
+            else next((c for c in candidates if c), None)
+        )
+        current_model_id = matched["id"] if matched is not None else None
+
+        return JSONResponse(
+            content={
+                "is_antigravity": True,
+                "session_id": session_id,
+                "bridge_id": tmux_state["bridge_id"],
+                "live": tmux_state["live"],
+                "busy": tmux_state["busy"],
+                "current_model": current_model,
+                "current_model_id": current_model_id,
+                "model_override": conv.model_override,
+                "reported_model": conv.reported_model,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/usage/agy-session/{session_id}/model")
+    async def switch_agy_session_model(
+        request: Request,
+        session_id: str,
+    ) -> JSONResponse:
+        """Switch an Antigravity session's model live via tmux or save for next launch."""
+        user_id = _require_user(request, auth_provider)
+        if conversation_store is None:
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "error": "Conversation store is unavailable"},
+            )
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("model"), str):
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "请求体必须包含有效的 model 字符串"},
+            )
+        model_id = body["model"].strip()
+        if not _MODEL_ID_RE.fullmatch(model_id):
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": f"非法的模型 ID 格式: {model_id!r}"},
+            )
+
+        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        if conv is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "error": "会话不存在"},
+            )
+        allowed = await asyncio.to_thread(
+            _user_can_access_conversation, conversation_store, conv, user_id
+        )
+        if not allowed:
+            return JSONResponse(
+                status_code=403,
+                content={"ok": False, "error": "无权操作该会话"},
+            )
+        if not _is_antigravity_conversation(conv):
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "当前会话不是 Antigravity 会话"},
+            )
+
+        catalog = await catalog_service.get_models()
+        models = list(catalog.get("models") or [])
+        matched = _match_model_entry(models, model_id)
+        if matched is None:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": f"未知的模型 ID: {model_id}"},
+            )
+        canonical_id = matched["id"]
+        display_name = matched["display_name"]
+
+        async with _session_switch_lock(session_id):
+            tmux_state = await asyncio.to_thread(_service._inspect_agy_session_tmux, conv)
+            if tmux_state["live"]:
+                if tmux_state["busy"]:
+                    return JSONResponse(
+                        status_code=409,
+                        content={
+                            "ok": False,
+                            "error": "当前会话正在生成回复，请等待本轮完成后再切换模型",
+                        },
+                    )
+                try:
+                    if model_injector is not None:
+                        await asyncio.to_thread(
+                            model_injector, tmux_state["bridge_dir"], canonical_id
+                        )
+                    else:
+                        await asyncio.to_thread(
+                            _service.inject_agy_model_command,
+                            tmux_state["bridge_dir"],
+                            model_id=canonical_id,
+                        )
+                except AgySessionBusyError as exc:
+                    return JSONResponse(
+                        status_code=409,
+                        content={"ok": False, "error": str(exc)},
+                    )
+                except (RuntimeError, ValueError) as exc:
+                    return JSONResponse(
+                        status_code=503,
+                        content={"ok": False, "error": str(exc)[:240]},
+                    )
+
+                await asyncio.to_thread(
+                    conversation_store.update_conversation,
+                    session_id,
+                    model_override=canonical_id,
+                    reported_model=display_name,
+                )
+                return JSONResponse(
+                    content={
+                        "ok": True,
+                        "mode": "live",
+                        "model_id": canonical_id,
+                        "display_name": display_name,
+                        "detail": f"已切换到 {display_name}",
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            await asyncio.to_thread(
+                conversation_store.update_conversation,
+                session_id,
+                model_override=canonical_id,
+            )
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "mode": "saved_for_next_launch",
+                    "model_id": canonical_id,
+                    "display_name": display_name,
+                    "detail": f"会话当前休眠，已保存 {display_name}，下次唤醒生效",
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+    @router.get("/usage/om-agy-model-switcher.js", response_model=None)
+    async def get_model_switcher_widget(request: Request) -> Response:
+        """Serve the standalone Antigravity model switcher dock widget script."""
+        headers = {
+            "Cache-Control": "no-cache",
+            "ETag": MODEL_SWITCHER_WIDGET_ETAG,
+            "X-Content-Type-Options": "nosniff",
+        }
+        if _etag_matches(request.headers.get("if-none-match"), MODEL_SWITCHER_WIDGET_ETAG):
+            return Response(status_code=304, headers=headers)
+        return Response(
+            content=MODEL_SWITCHER_WIDGET_BYTES,
+            media_type="application/javascript; charset=utf-8",
+            headers=headers,
+        )

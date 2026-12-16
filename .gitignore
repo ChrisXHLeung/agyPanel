@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.egg-info/
+build/
+.venv/
+venv/
+.DS_Store
+
+# Keep dist/*.whl and dist/*.tar.gz tracked for direct GitHub download
+!dist/
+!dist/*.whl
+!dist/*.tar.gz
