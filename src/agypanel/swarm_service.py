@@ -17,7 +17,90 @@ _MAX_TREE_DEPTH = 4
 _MAX_TREE_CHILDREN = 100
 _TRANSCRIPT_TAIL_BYTES = 65536
 _STEPS_TAIL_BYTES = 524288
+_FULL_STEPS_TAIL_BYTES = 1048576
 _BOARD_TAIL_LIMIT = 60
+_SINGLE_TIMELINE_ITEM_LIMIT = 150
+_PLAN_SKIP_SECTION_RE = re.compile(
+    r"\b(?:constraints?|pitfalls?|re-?plan\s+if|context|background|verified\s+environment|"
+    r"pre-?verified|risks?|notes?|open\s+questions?|assumptions?)\b|"
+    r"(?:注意事项|约束|背景|风险|前提|假设)",
+    re.IGNORECASE,
+)
+_PLAN_STEP_HEADING_RE = re.compile(
+    r"^#{1,6}\s+(?:(?:step|stage|phase)\s+\d+|\d+[.)、:：]|步骤\s*\d+)\s*[:：.—\-–)]*\s*(.+)$",
+    re.IGNORECASE,
+)
+_PLAN_ANY_HEADING_RE = re.compile(r"^(#{2,4})\s+(.+)$")
+_PLAN_ORDERED_ITEM_RE = re.compile(r"^\s*\d+[.)、]\s+(.+)$")
+_PLAN_CHECKBOX_ITEM_RE = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$")
+_VERIFY_CMD_RE = re.compile(
+    r"\b(?:pytest|unittest|vitest|playwright|jest|mocha|npm\s+test|npm\s+run\s+(?:check|test|lint|build)|"
+    r"pnpm\s+(?:test|check)|yarn\s+(?:test|check)|node\s+--check|bash\s+-n|python3?\s+-m\s+(?:unittest|pytest|py_compile)|"
+    r"cargo\s+test|go\s+test|ruff|mypy|flake8|tsc)\b|--check\b|\bverify\b|\btest\b|\blint\b|\bbuild\b|"
+    r"(?:测试|验证|检查|单测)",
+    re.IGNORECASE,
+)
+_INSPECT_TOOL_NAMES = frozenset(
+    {
+        "read_file",
+        "view_file",
+        "list_dir",
+        "find_by_name",
+        "grep_search",
+        "search_web",
+        "list_resources",
+        "read_resource",
+        "sys_journal_read",
+        "sys_session_list",
+        "sys_session_get_info",
+        "sys_session_get_history",
+        "sys_agent_list",
+        "sys_agent_get",
+        "sys_project_list",
+        "sys_scheduled_task_list",
+        "sys_list_models",
+        "sys_read_inbox",
+        "patchmon_dashboard",
+        "patchmon_hosts",
+        "patchmon_active_runs",
+        "patchmon_run_status",
+        "notes_read",
+        "notes_login",
+        "wordpress_login",
+        "cloudflare_zones",
+        "uptime_monitors",
+        "dufs_list",
+        "search_emails",
+        "read_email",
+        "list_mailboxes",
+        "browser_snapshot",
+        "memory_list",
+        "memory_get",
+    }
+)
+_EDIT_TOOL_NAMES = frozenset(
+    {
+        "edit_file",
+        "write_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "memory_write",
+        "memory_delete",
+        "notes_write",
+    }
+)
+_WAIT_TOOL_NAMES = frozenset({"schedule", "manage_task", "swarm_wait"})
+_PLANNING_META_TOOLS = frozenset(
+    {
+        "update_steps",
+        "todowrite",
+        "update_plan",
+        "exit_plan_mode",
+        "enter_plan_mode",
+        "sys_journal_write_plan",
+        "sys_journal_write_status",
+    }
+)
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9_-])@([A-Za-z0-9_-]+)")
 _BACKTICK_RE = re.compile(r"`[^`]*`")
 _LEADING_MENTIONS_RE = re.compile(r"^\s*(?:@[A-Za-z0-9_-]+[\s,;:]*)+")
@@ -988,6 +1071,23 @@ def build_global_swarm_overview(
                 if native_swarm is not None:
                     break
         if not cids and native_swarm is None:
+            title = getattr(root, "title", None)
+            live_st = getattr(root, "live_status", None)
+            if not (isinstance(title, str) and title.strip()) and not live_st:
+                continue
+            model, _, _ = _subagent_model_and_usage(root)
+            sessions.append(
+                {
+                    "id": root.id,
+                    "title": (title.strip() if isinstance(title, str) and title.strip() else None) or "Untitled",
+                    "mode": "single",
+                    "active_count": 1 if live_st in ("running", "launching") else 0,
+                    "total_count": 0,
+                    "preview_roles": [model] if model else [],
+                    "updated_at": getattr(root, "updated_at", None),
+                    "swarm_title": None,
+                }
+            )
             continue
 
         active_count = 0
@@ -1047,60 +1147,235 @@ def build_global_swarm_overview(
     return sessions[:15]
 
 
+def _parse_fc_args(raw_args: Any) -> dict[str, Any] | None:
+    if isinstance(raw_args, dict):
+        return raw_args
+    if isinstance(raw_args, str):
+        s = raw_args.strip()
+        if not s:
+            return None
+        try:
+            parsed = json.loads(s)
+            return parsed if isinstance(parsed, dict) else None
+        except ValueError:
+            return None
+    return None
+
+
+def _normalize_tool_name(name: str) -> str:
+    raw = str(name or "").strip()
+    if raw.startswith("mcp__"):
+        parts = raw.split("__", 2)
+        if len(parts) == 3 and parts[2]:
+            return parts[2]
+    return raw
+
+
+def _extract_checklist_from_call(name: str, raw_args: Any) -> list[dict[str, str]] | None:
+    norm = _normalize_tool_name(name).lower()
+    if norm not in ("update_steps", "todowrite", "update_plan"):
+        return None
+    args = _parse_fc_args(raw_args)
+    if args is None:
+        return None
+    raw_items: Any = None
+    if norm == "update_steps":
+        raw_items = args.get("steps")
+    elif norm == "todowrite":
+        raw_items = args.get("todos")
+    elif norm == "update_plan":
+        raw_items = args.get("plan")
+    if isinstance(raw_items, str):
+        try:
+            raw_items = json.loads(raw_items)
+        except ValueError:
+            return None
+    if not isinstance(raw_items, list):
+        return None
+    parsed: list[dict[str, str]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("title") or item.get("content") or item.get("step")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        parsed.append(
+            {
+                "title": title.strip(),
+                "status": _normalize_step_status(item.get("status")),
+            }
+        )
+    return parsed or None
+
+
 def extract_latest_update_steps(
     brain_roots: list[Path],
     candidate_ids: list[str],
+    *,
+    conversation_store: Any = None,
+    root_conv_id: str | None = None,
 ) -> list[dict[str, str]] | None:
-    """Extract the latest ``update_steps`` checklist from a root/coordinator transcript."""
+    """Extract the latest checklist (``update_steps``/``TodoWrite``/``update_plan``)."""
+    if conversation_store is not None and root_conv_id:
+        try:
+            items = list(reversed(conversation_store.list_items(root_conv_id, limit=_SINGLE_TIMELINE_ITEM_LIMIT, order="desc").data))
+            for it in reversed(items):
+                itype, data = _item_type_and_data(it)
+                if itype != "function_call":
+                    continue
+                parsed = _extract_checklist_from_call(
+                    str(data.get("name") or ""),
+                    data.get("arguments"),
+                )
+                if parsed:
+                    return parsed
+        except Exception:
+            pass
+
     for broot in brain_roots:
         for cid in candidate_ids:
             if not cid:
                 continue
-            tpath = broot / cid / ".system_generated" / "logs" / "transcript.jsonl"
-            if not tpath.is_file():
-                continue
-            records = _read_tail_jsonl(tpath, max_bytes=_STEPS_TAIL_BYTES)
-            for rec in reversed(records):
-                if rec.get("type") != "PLANNER_RESPONSE":
+            logs_dir = broot / cid / ".system_generated" / "logs"
+            for fname, max_bytes in (
+                ("transcript_full.jsonl", _FULL_STEPS_TAIL_BYTES),
+                ("transcript.jsonl", _STEPS_TAIL_BYTES),
+            ):
+                tpath = logs_dir / fname
+                if not tpath.is_file():
                     continue
-                calls = rec.get("tool_calls")
-                if not isinstance(calls, list):
-                    continue
-                for call in reversed(calls):
-                    if not isinstance(call, dict) or call.get("name") != "update_steps":
+                records = _read_tail_jsonl(tpath, max_bytes=max_bytes)
+                for rec in reversed(records):
+                    if rec.get("type") != "PLANNER_RESPONSE":
                         continue
-                    args = call.get("args")
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args)
-                        except ValueError:
-                            continue
-                    if not isinstance(args, dict):
+                    calls = rec.get("tool_calls")
+                    if not isinstance(calls, list):
                         continue
-                    raw_steps = args.get("steps")
-                    if isinstance(raw_steps, str):
-                        try:
-                            raw_steps = json.loads(raw_steps)
-                        except ValueError:
+                    for call in reversed(calls):
+                        if not isinstance(call, dict):
                             continue
-                    if not isinstance(raw_steps, list):
-                        continue
-                    parsed: list[dict[str, str]] = []
-                    for item in raw_steps:
-                        if not isinstance(item, dict):
-                            continue
-                        title = item.get("title")
-                        if not isinstance(title, str) or not title.strip():
-                            continue
-                        parsed.append(
-                            {
-                                "title": title.strip(),
-                                "status": _normalize_step_status(item.get("status")),
-                            }
+                        parsed = _extract_checklist_from_call(
+                            str(call.get("name") or ""),
+                            call.get("args"),
                         )
-                    if parsed:
-                        return parsed
+                        if parsed:
+                            return parsed
     return None
+
+
+def _clean_markdown_title(text: str) -> str:
+    cleaned = re.sub(r"`([^`]*)`", r"\1", text.strip())
+    cleaned = re.sub(r"\*\*([^*]+)\*\*|__([^_]+)__", r"\1\2", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" :-–—")
+    return _truncate(cleaned, 90) or cleaned
+
+
+def parse_plan_markdown_steps(plan_text: str) -> list[dict[str, str]]:
+    """Parse structured steps from an ``exit_plan_mode`` Markdown plan."""
+    if not isinstance(plan_text, str) or not plan_text.strip():
+        return []
+
+    lines = plan_text.splitlines()
+    filtered_lines: list[str] = []
+    in_fence = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            filtered_lines.append(line)
+
+    # Pass 1: Step headings (e.g., "### Step 1: Title" / "## 1. Title" / "### 步骤 1：Title")
+    step_headings: list[dict[str, Any]] = []
+    skip_level: int | None = None
+    active_step: dict[str, Any] | None = None
+
+    for raw in filtered_lines:
+        stripped = raw.strip()
+        hm = _PLAN_ANY_HEADING_RE.match(stripped) or re.match(r"^(#)\s+(.+)$", stripped)
+        if hm:
+            lvl = len(hm.group(1))
+            htitle = hm.group(2).strip()
+            sm = _PLAN_STEP_HEADING_RE.match(stripped)
+            if sm:
+                skip_level = None
+                active_step = {"title": _clean_markdown_title(sm.group(1)), "detail": None, "status": "pending"}
+                step_headings.append(active_step)
+                continue
+            if skip_level is not None and lvl <= skip_level:
+                skip_level = None
+            if _PLAN_SKIP_SECTION_RE.search(htitle):
+                skip_level = lvl
+                active_step = None
+                continue
+            if skip_level is not None:
+                continue
+            active_step = None
+            continue
+
+        if skip_level is not None or active_step is None or not stripped:
+            continue
+        if active_step["detail"] is None:
+            bullet = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", stripped)
+            if bullet:
+                active_step["detail"] = _truncate(_clean_markdown_title(bullet), 110)
+
+    if len(step_headings) >= 1:
+        return [
+            {
+                "title": s["title"],
+                **({"detail": s["detail"]} if s["detail"] else {}),
+                "status": s["status"],
+            }
+            for s in step_headings[:12]
+        ]
+
+    # Pass 2: Ordered items or checkboxes outside skipped sections
+    list_steps: list[dict[str, str]] = []
+    generic_headings: list[dict[str, str]] = []
+    skip_level = None
+    for raw in filtered_lines:
+        stripped = raw.strip()
+        hm = _PLAN_ANY_HEADING_RE.match(stripped) or re.match(r"^(#)\s+(.+)$", stripped)
+        if hm:
+            lvl = len(hm.group(1))
+            htitle = hm.group(2).strip()
+            if skip_level is not None and lvl <= skip_level:
+                skip_level = None
+            if _PLAN_SKIP_SECTION_RE.search(htitle):
+                skip_level = lvl
+                continue
+            if skip_level is not None:
+                continue
+            if 2 <= lvl <= 3:
+                generic_headings.append({"title": _clean_markdown_title(htitle), "status": "pending"})
+            continue
+
+        if skip_level is not None or not stripped:
+            continue
+        cb = _PLAN_CHECKBOX_ITEM_RE.match(raw)
+        if cb:
+            mark = cb.group(1).lower()
+            list_steps.append(
+                {
+                    "title": _clean_markdown_title(cb.group(2)),
+                    "status": "done" if mark == "x" else "pending",
+                }
+            )
+            continue
+        if not raw.startswith((" ", "\t")):
+            om = _PLAN_ORDERED_ITEM_RE.match(raw)
+            if om:
+                list_steps.append({"title": _clean_markdown_title(om.group(1)), "status": "pending"})
+
+    if len(list_steps) >= 2:
+        return list_steps[:12]
+    if 2 <= len(generic_headings) <= 12:
+        return generic_headings
+    if list_steps:
+        return list_steps[:12]
+    return generic_headings[:12]
 
 
 def _swarm_group_status(
@@ -1473,15 +1748,602 @@ def _make_workflow_owner(
     }
 
 
+def _summarize_tool_call_brief(name: str, args: dict[str, Any] | None) -> str:
+    norm = _normalize_tool_name(name)
+    detail = ""
+    if isinstance(args, dict):
+        for key in ("toolSummary", "Description", "Path", "CommandLine", "Prompt", "query", "Recipient"):
+            val = args.get(key)
+            if isinstance(val, str) and val.strip():
+                detail = val.strip()
+                if key == "Path":
+                    detail = os.path.basename(detail.rstrip("/")) or detail
+                break
+        if not detail and norm == "call_mcp_tool" and isinstance(args.get("ToolName"), str):
+            detail = args["ToolName"].strip()
+    if detail:
+        return _truncate(f"{norm}: {detail}", 96) or norm
+    return norm
+
+
+def _load_session_timeline(
+    conversation_store: Any,
+    root: Any,
+    brain_roots: list[Path],
+    candidate_ids: list[str],
+) -> list[dict[str, Any]]:
+    """Load chronological normalized events from ConversationStore, falling back to transcript."""
+    events: list[dict[str, Any]] = []
+    if conversation_store is not None and getattr(root, "id", None):
+        try:
+            raw_items = list(
+                reversed(
+                    conversation_store.list_items(
+                        root.id, limit=_SINGLE_TIMELINE_ITEM_LIMIT, order="desc"
+                    ).data
+                )
+            )
+        except Exception:
+            raw_items = []
+
+        if raw_items:
+            output_by_call_id: dict[str, str] = {}
+            for it in raw_items:
+                itype, data = _item_type_and_data(it)
+                if itype == "function_call_output":
+                    cid = data.get("call_id")
+                    if isinstance(cid, str) and cid:
+                        st_raw = getattr(it, "status", None)
+                        st_val = str(getattr(st_raw, "value", st_raw) or "completed").lower()
+                        output_by_call_id[cid] = st_val
+
+            for it in raw_items:
+                itype, data = _item_type_and_data(it)
+                if itype == "message":
+                    role = str(data.get("role") or "").lower()
+                    txt = _extract_message_text(data)
+                    if role == "user" and txt:
+                        events.append({"kind": "user", "text": txt})
+                    elif role == "assistant" and txt:
+                        events.append({"kind": "assistant", "text": txt})
+                elif itype == "function_call":
+                    name = str(data.get("name") or "tool")
+                    args = _parse_fc_args(data.get("arguments"))
+                    call_id = data.get("call_id")
+                    st_raw = getattr(it, "status", None)
+                    st_val = str(getattr(st_raw, "value", st_raw) or "").lower()
+                    if isinstance(call_id, str) and call_id in output_by_call_id:
+                        out_st = output_by_call_id[call_id]
+                        call_status = "failed" if out_st in ("failed", "error") else "completed"
+                    elif st_val in ("failed", "error"):
+                        call_status = "failed"
+                    elif st_val in ("in_progress", "running", "pending"):
+                        call_status = "running"
+                    else:
+                        call_status = "completed"
+                    events.append(
+                        {
+                            "kind": "tool_call",
+                            "name": name,
+                            "args": args,
+                            "status": call_status,
+                            "summary": _summarize_tool_call_brief(name, args),
+                        }
+                    )
+                elif itype == "error":
+                    msg = data.get("message") or data.get("title")
+                    if isinstance(msg, str) and msg.strip():
+                        events.append({"kind": "error", "text": _truncate(msg, 120) or msg.strip()})
+            if events:
+                return events
+
+    for broot in brain_roots:
+        for cid in candidate_ids:
+            if not cid:
+                continue
+            logs_dir = broot / cid / ".system_generated" / "logs"
+            for fname, max_bytes in (
+                ("transcript_full.jsonl", _FULL_STEPS_TAIL_BYTES),
+                ("transcript.jsonl", _STEPS_TAIL_BYTES),
+            ):
+                tpath = logs_dir / fname
+                if not tpath.is_file():
+                    continue
+                records = _read_tail_jsonl(tpath, max_bytes=max_bytes)
+                if not records:
+                    continue
+                for rec in records:
+                    rtype = str(rec.get("type") or "")
+                    rstatus = str(rec.get("status") or "").upper()
+                    if rtype == "USER_INPUT":
+                        txt = rec.get("content") or rec.get("text") or rec.get("user_input")
+                        if isinstance(txt, str) and txt.strip():
+                            events.append({"kind": "user", "text": _truncate(txt, 160)})
+                    elif rtype == "PLANNER_RESPONSE":
+                        calls = rec.get("tool_calls")
+                        has_calls = isinstance(calls, list) and len(calls) > 0
+                        if isinstance(calls, list):
+                            for tc in calls:
+                                if not isinstance(tc, dict):
+                                    continue
+                                nm = str(tc.get("name") or "tool")
+                                args = _parse_fc_args(tc.get("args"))
+                                events.append(
+                                    {
+                                        "kind": "tool_call",
+                                        "name": nm,
+                                        "args": args,
+                                        "status": "running" if rstatus == "RUNNING" else "completed",
+                                        "summary": _summarize_tool_call_brief(nm, args),
+                                    }
+                                )
+                        content = rec.get("content") or rec.get("response")
+                        if isinstance(content, str) and content.strip() and not has_calls:
+                            events.append({"kind": "assistant", "text": _truncate(content, 160)})
+                if events:
+                    return events
+    return events
+
+
+def _classify_tool_phase(name: str, args: dict[str, Any] | None) -> str:
+    norm = _normalize_tool_name(name).lower()
+    if norm in _WAIT_TOOL_NAMES:
+        return "wait"
+    if norm in _EDIT_TOOL_NAMES:
+        return "edit"
+    if norm in _INSPECT_TOOL_NAMES:
+        return "inspect"
+    if norm == "call_mcp_tool" and isinstance(args, dict):
+        sub_tool = str(args.get("ToolName") or "").lower()
+        if sub_tool in _INSPECT_TOOL_NAMES:
+            return "inspect"
+        if sub_tool in _EDIT_TOOL_NAMES:
+            return "edit"
+    if norm == "run_command" and isinstance(args, dict):
+        cmd_blob = " ".join(
+            str(args.get(k) or "") for k in ("CommandLine", "toolSummary") if args.get(k)
+        )
+        if _VERIFY_CMD_RE.search(cmd_blob):
+            return "verify"
+        cmd_low = cmd_blob.lower()
+        if any(tok in cmd_low for tok in ("git status", "git log", "ls ", "find ", "cat ", "head ", "tail ", "grep ", "rg ")):
+            return "inspect"
+    return "action"
+
+
+def _phase_title(phase: str) -> str:
+    if phase == "inspect":
+        return _tr("调研与检查", "Inspect & Research")
+    if phase == "edit":
+        return _tr("修改与实现", "Edit & Implement")
+    if phase == "verify":
+        return _tr("测试与验证", "Test & Verify")
+    if phase == "wait":
+        return _tr("等待后台任务", "Wait for Background Task")
+    return _tr("执行命令与操作", "Execute Actions")
+
+
+def _extract_journal_plan_steps(
+    events: list[dict[str, Any]],
+    *,
+    root_running: bool,
+    latest_tool_activity: str | None,
+    agent_name: str,
+) -> tuple[int, list[dict[str, Any]]] | None:
+    plan_idx = -1
+    plan_args: dict[str, Any] | None = None
+    for idx, ev in enumerate(events):
+        if ev.get("kind") != "tool_call":
+            continue
+        if _normalize_tool_name(str(ev.get("name") or "")).lower() == "sys_journal_write_plan":
+            args = ev.get("args")
+            if isinstance(args, dict) and isinstance(args.get("steps"), list) and args["steps"]:
+                plan_idx = idx
+                plan_args = args
+    if plan_idx < 0 or plan_args is None:
+        return None
+
+    step_status_by_id: dict[str, str] = {}
+    step_detail_by_id: dict[str, str] = {}
+    latest_update_idx = plan_idx
+    for idx in range(plan_idx + 1, len(events)):
+        ev = events[idx]
+        if ev.get("kind") != "tool_call":
+            continue
+        if _normalize_tool_name(str(ev.get("name") or "")).lower() == "sys_journal_write_status":
+            args = ev.get("args")
+            if not isinstance(args, dict):
+                continue
+            sid = str(args.get("step") or "").strip()
+            if not sid:
+                continue
+            latest_update_idx = idx
+            raw_st = str(args.get("status") or "").strip().lower()
+            if raw_st in ("started", "in_progress", "running"):
+                step_status_by_id[sid] = "in_progress"
+            elif raw_st in ("done", "completed", "complete"):
+                step_status_by_id[sid] = "done"
+            elif raw_st in ("failed", "error"):
+                step_status_by_id[sid] = "failed"
+            elif raw_st in ("blocked", "waiting"):
+                step_status_by_id[sid] = raw_st
+            elif raw_st in ("skipped", "skip"):
+                step_status_by_id[sid] = "skipped"
+            txt = args.get("text")
+            if isinstance(txt, str) and txt.strip():
+                step_detail_by_id[sid] = _truncate(txt, 110) or txt.strip()
+
+    steps_out: list[dict[str, Any]] = []
+    for idx, raw_step in enumerate(plan_args["steps"], start=1):
+        if not isinstance(raw_step, dict):
+            continue
+        sid = str(raw_step.get("id") or f"step-{idx}").strip()
+        title = str(raw_step.get("name") or raw_step.get("title") or sid).strip()
+        if not title:
+            continue
+        detail = step_detail_by_id.get(sid)
+        if not detail and isinstance(raw_step.get("goal"), str):
+            first_line = next(
+                (ln.strip() for ln in raw_step["goal"].splitlines() if ln.strip()),
+                "",
+            )
+            detail = _truncate(_clean_markdown_title(first_line), 110) if first_line else None
+        st = step_status_by_id.get(sid, "pending")
+        owners: list[dict[str, Any]] = []
+        if st == "in_progress" and root_running and latest_tool_activity:
+            owners.append(
+                {
+                    "name": agent_name,
+                    "status": "working",
+                    "activity": latest_tool_activity,
+                    "session_id": None,
+                }
+            )
+        steps_out.append(
+            {
+                "title": title,
+                "detail": detail,
+                "status": st,
+                "parallel": False,
+                "owners": owners,
+            }
+        )
+    if not steps_out:
+        return None
+    return latest_update_idx, steps_out
+
+
+def _extract_single_agent_workflow_spec(
+    timeline: list[dict[str, Any]],
+    root: Any,
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Derive a structured workflow (steps, journal_plan, plan, or execution_trace) for a single session."""
+    if not timeline:
+        return None
+
+    last_user_idx = -1
+    for idx, ev in enumerate(timeline):
+        if ev.get("kind") == "user":
+            last_user_idx = idx
+    turn_events = timeline[last_user_idx:] if last_user_idx >= 0 else list(timeline)
+    if not turn_events:
+        return None
+
+    labels = getattr(root, "labels", None) or {}
+    live_status = getattr(root, "live_status", None)
+    root_running = live_status in ("running", "launching") or bool(getattr(root, "background_work_running", False))
+    root_blocked = (
+        live_status == "waiting"
+        or bool(getattr(root, "blocked_on", None))
+        or (getattr(root, "pending_elicitation_count", 0) or 0) > 0
+    )
+    root_failed = live_status == "failed" or bool(labels.get("omnigent.latest_activity_error"))
+    agent_name = (
+        getattr(root, "reported_model", None)
+        or getattr(root, "model_override", None)
+        or _tr("主代理", "Main Agent")
+    )
+
+    turn_tool_calls = [ev for ev in turn_events if ev.get("kind") == "tool_call"]
+    search_events = turn_events
+    if not turn_tool_calls:
+        all_tools = [ev for ev in timeline if ev.get("kind") == "tool_call"]
+        if any(
+            _normalize_tool_name(str(ev.get("name") or "")).lower()
+            in ("update_steps", "todowrite", "update_plan", "sys_journal_write_plan", "exit_plan_mode")
+            for ev in all_tools
+        ):
+            search_events = timeline
+
+    latest_tool_activity: str | None = None
+    for ev in reversed(search_events):
+        if ev.get("kind") == "tool_call":
+            latest_tool_activity = ev.get("summary")
+            break
+
+    # 1. Explicit checklist (update_steps / TodoWrite / update_plan) vs 2. Session journal plan
+    checklist_idx = -1
+    checklist_items: list[dict[str, str]] | None = None
+    for idx, ev in enumerate(search_events):
+        if ev.get("kind") != "tool_call":
+            continue
+        parsed = _extract_checklist_from_call(str(ev.get("name") or ""), ev.get("args"))
+        if parsed:
+            checklist_idx = idx
+            checklist_items = parsed
+
+    journal_res = _extract_journal_plan_steps(
+        search_events,
+        root_running=root_running,
+        latest_tool_activity=latest_tool_activity,
+        agent_name=agent_name,
+    )
+
+    if checklist_items is not None and (journal_res is None or checklist_idx >= journal_res[0]):
+        steps_out: list[dict[str, Any]] = []
+        for s in checklist_items:
+            st = _normalize_step_status(s.get("status"))
+            owners: list[dict[str, Any]] = []
+            if st == "in_progress" and root_running and latest_tool_activity:
+                owners.append(
+                    {
+                        "name": agent_name,
+                        "status": "working",
+                        "activity": latest_tool_activity,
+                        "session_id": None,
+                    }
+                )
+            steps_out.append(
+                {
+                    "title": s["title"],
+                    "detail": None,
+                    "status": st,
+                    "parallel": False,
+                    "owners": owners,
+                }
+            )
+        return "steps", steps_out
+
+    if journal_res is not None:
+        return "journal_plan", journal_res[1]
+
+    # 3. Markdown plan from exit_plan_mode
+    plan_idx = -1
+    plan_text = ""
+    for idx, ev in enumerate(search_events):
+        if ev.get("kind") != "tool_call":
+            continue
+        if _normalize_tool_name(str(ev.get("name") or "")).lower() == "exit_plan_mode":
+            args = ev.get("args")
+            if isinstance(args, dict) and isinstance(args.get("plan"), str) and args["plan"].strip():
+                plan_idx = idx
+                plan_text = args["plan"]
+
+    if plan_idx >= 0:
+        plan_steps = parse_plan_markdown_steps(plan_text)
+        if plan_steps:
+            post_events = search_events[plan_idx + 1 :]
+            last_post_tool = -1
+            last_post_assistant = -1
+            for pidx, ev in enumerate(post_events):
+                if ev.get("kind") == "tool_call":
+                    last_post_tool = pidx
+                elif ev.get("kind") == "assistant":
+                    last_post_assistant = pidx
+            has_final_reply = last_post_assistant > last_post_tool and last_post_assistant >= 0
+            any_checked = any(s.get("status") == "done" for s in plan_steps)
+
+            plan_out: list[dict[str, Any]] = []
+            for idx, s in enumerate(plan_steps):
+                if has_final_reply and not root_running and not root_failed and not root_blocked:
+                    st = "done"
+                elif root_failed:
+                    st = "failed" if idx == 0 else "pending"
+                elif root_blocked:
+                    st = "blocked" if idx == 0 else "pending"
+                elif any_checked:
+                    st = s.get("status") or "pending"
+                else:
+                    st = "in_progress" if idx == 0 else "pending"
+
+                owners = []
+                if st == "in_progress" and root_running and latest_tool_activity:
+                    owners.append(
+                        {
+                            "name": agent_name,
+                            "status": "working",
+                            "activity": latest_tool_activity,
+                            "session_id": None,
+                        }
+                    )
+                plan_out.append(
+                    {
+                        "title": s["title"],
+                        "detail": s.get("detail"),
+                        "status": st,
+                        "parallel": False,
+                        "owners": owners,
+                    }
+                )
+            return "plan", plan_out
+
+    # 4. Synthesize semantic execution phases from tool trace
+    user_text = next((ev.get("text") for ev in turn_events if ev.get("kind") == "user"), None)
+    last_tool_idx = -1
+    last_assistant_idx = -1
+    last_assistant_text: str | None = None
+    last_error_text: str | None = None
+
+    for idx, ev in enumerate(turn_events):
+        k = ev.get("kind")
+        if k == "tool_call":
+            last_tool_idx = idx
+        elif k == "assistant":
+            last_assistant_idx = idx
+            last_assistant_text = ev.get("text")
+        elif k == "error":
+            last_error_text = ev.get("text")
+
+    has_final_reply = last_assistant_idx > last_tool_idx and last_assistant_idx >= 0
+    tool_events = [
+        ev
+        for ev in turn_events
+        if ev.get("kind") == "tool_call"
+        and _normalize_tool_name(str(ev.get("name") or "")).lower() not in _PLANNING_META_TOOLS
+    ]
+
+    groups: list[dict[str, Any]] = []
+    for ev in tool_events:
+        phase = _classify_tool_phase(str(ev.get("name") or ""), ev.get("args"))
+        summary = ev.get("summary") or _normalize_tool_name(str(ev.get("name") or "tool"))
+        status = ev.get("status") or "completed"
+        if groups and groups[-1]["phase"] == phase:
+            groups[-1]["calls"].append(summary)
+            groups[-1]["statuses"].append(status)
+        else:
+            groups.append({"phase": phase, "calls": [summary], "statuses": [status]})
+
+    while len(groups) > 8:
+        best_idx = 1
+        best_len = len(groups[1]["calls"]) + len(groups[2]["calls"])
+        for i in range(1, len(groups) - 2):
+            comb = len(groups[i]["calls"]) + len(groups[i + 1]["calls"])
+            if comb < best_len:
+                best_idx = i
+                best_len = comb
+        merged_calls = groups[best_idx]["calls"] + groups[best_idx + 1]["calls"]
+        merged_statuses = groups[best_idx]["statuses"] + groups[best_idx + 1]["statuses"]
+        groups[best_idx : best_idx + 2] = [
+            {
+                "phase": groups[best_idx]["phase"],
+                "calls": merged_calls,
+                "statuses": merged_statuses,
+            }
+        ]
+
+    trace_steps: list[dict[str, Any]] = []
+    req_done = bool(tool_events) or has_final_reply or bool(last_error_text) or not root_running
+    trace_steps.append(
+        {
+            "title": _tr("理解任务", "Understand Request"),
+            "detail": _truncate(user_text, 110),
+            "status": "done" if req_done else "in_progress",
+            "parallel": False,
+            "owners": [],
+        }
+    )
+
+    last_phase_active = False
+    for g_idx, grp in enumerate(groups):
+        is_last_grp = g_idx == len(groups) - 1
+        distinct: list[str] = []
+        for c in grp["calls"]:
+            if c not in distinct:
+                distinct.append(c)
+        detail = " · ".join(distinct[:3])
+        if len(grp["calls"]) > 1:
+            cnt_note = _tr(f"共 {len(grp['calls'])} 次调用", f"{len(grp['calls'])} calls")
+            detail = f"{detail} ({cnt_note})" if detail else cnt_note
+        detail = _truncate(detail, 120)
+
+        owners: list[dict[str, Any]] = []
+        if not is_last_grp:
+            st = "done"
+        else:
+            has_running = "running" in grp["statuses"]
+            has_failed = "failed" in grp["statuses"]
+            if has_failed and root_failed:
+                st = "failed"
+            elif has_running or (root_running and not has_final_reply and grp["phase"] != "wait"):
+                st = "in_progress"
+                last_phase_active = True
+                owners.append(
+                    {
+                        "name": agent_name,
+                        "status": "working",
+                        "activity": grp["calls"][-1],
+                        "session_id": None,
+                    }
+                )
+            elif grp["phase"] == "wait" and root_running and not has_final_reply:
+                st = "waiting"
+                last_phase_active = True
+                owners.append(
+                    {
+                        "name": agent_name,
+                        "status": "waiting",
+                        "activity": grp["calls"][-1],
+                        "session_id": None,
+                    }
+                )
+            else:
+                st = "done"
+
+        trace_steps.append(
+            {
+                "title": _phase_title(grp["phase"]),
+                "detail": detail,
+                "status": st,
+                "parallel": False,
+                "owners": owners,
+            }
+        )
+
+    if has_final_reply and not root_running:
+        final_st = "done"
+        final_detail = _truncate(last_assistant_text, 110)
+    elif root_failed:
+        final_st = "failed"
+        final_detail = _truncate(last_error_text, 110) or _tr("执行异常中断", "Execution failed")
+    elif root_blocked:
+        final_st = "blocked"
+        final_detail = _tr("等待用户确认或输入", "Waiting for user confirmation or input")
+    elif root_running:
+        if last_phase_active:
+            final_st = "pending"
+            final_detail = _tr("等待当前步骤完成后输出", "Waiting for current step to finish")
+        else:
+            final_st = "in_progress"
+            final_detail = _tr("正在思考并生成回复…", "Thinking and composing reply…")
+    else:
+        final_st = "pending"
+        final_detail = None
+
+    trace_steps.append(
+        {
+            "title": _tr("整理并回复", "Synthesize & Reply"),
+            "detail": final_detail,
+            "status": final_st,
+            "parallel": False,
+            "owners": (
+                [
+                    {
+                        "name": agent_name,
+                        "status": "working",
+                        "activity": final_detail,
+                        "session_id": None,
+                    }
+                ]
+                if final_st == "in_progress"
+                else []
+            ),
+        }
+    )
+
+    return "execution_trace", trace_steps
+
+
 def build_workflow(
     native_swarm: dict[str, Any] | None,
     subagent_tree: dict[str, Any] | None,
     *,
     explicit_steps: list[dict[str, str]] | None = None,
+    single_source: str | None = None,
+    single_steps: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Build the ordered Workflow Flowchart steps, summary, and recent handoffs."""
     subagents = list((subagent_tree or {}).get("subagents") or [])
-    if native_swarm is None and not subagents and not explicit_steps:
+    if native_swarm is None and not subagents and not explicit_steps and not single_steps:
         return None
 
     root_info = dict((subagent_tree or {}).get("root") or {})
@@ -1489,7 +2351,19 @@ def build_workflow(
     steps_raw: list[dict[str, Any]] = []
     source: str
 
-    if explicit_steps:
+    if single_steps:
+        source = single_source or "execution_trace"
+        for s in single_steps:
+            steps_raw.append(
+                {
+                    "title": str(s.get("title") or ""),
+                    "detail": _truncate(s.get("detail"), 120) if isinstance(s.get("detail"), str) else None,
+                    "status": _normalize_step_status(s.get("status")),
+                    "parallel": bool(s.get("parallel")),
+                    "owners": list(s.get("owners") or []),
+                }
+            )
+    elif explicit_steps:
         source = "steps"
         working_owners: list[dict[str, Any]] = []
         if native_swarm is not None:
@@ -1750,6 +2624,7 @@ def build_workflow(
     steps: list[dict[str, Any]] = []
     counts = {
         "done": 0,
+        "skipped": 0,
         "in_progress": 0,
         "waiting": 0,
         "blocked": 0,
@@ -1773,7 +2648,8 @@ def build_workflow(
         )
 
     total = len(steps)
-    percent = round(counts["done"] * 100 / total) if total > 0 else 0
+    done_effective = counts["done"] + counts["skipped"]
+    percent = round(done_effective * 100 / total) if total > 0 else 0
     current_step = (
         next((s for s in steps if s["status"] == "in_progress"), None)
         or next((s for s in steps if s["status"] in ("blocked", "waiting", "failed")), None)
@@ -1810,6 +2686,7 @@ def build_workflow(
         "summary": {
             "total": total,
             "done": counts["done"],
+            "skipped": counts["skipped"],
             "in_progress": counts["in_progress"],
             "waiting": counts["waiting"],
             "blocked": counts["blocked"],
@@ -1971,22 +2848,40 @@ def load_session_swarm_payload(
     else:
         mode = "none"
 
+    labels = getattr(root, "labels", None) or {}
+    step_cids: list[str] = []
+    for cand in (
+        native_swarm.get("coordinator_conv_id") if native_swarm else None,
+        getattr(root, "external_session_id", None),
+        labels.get("omnigent.antigravity_native.subagent_cascade_id"),
+        getattr(root, "id", None),
+    ):
+        if isinstance(cand, str) and cand and cand not in step_cids:
+            step_cids.append(cand)
+
     org_chart: dict[str, Any] | None = None
     workflow: dict[str, Any] | None = None
     if mode != "none":
-        labels = getattr(root, "labels", None) or {}
-        step_cids: list[str] = []
-        for cand in (
-            native_swarm.get("coordinator_conv_id") if native_swarm else None,
-            getattr(root, "external_session_id", None),
-            labels.get("omnigent.antigravity_native.subagent_cascade_id"),
-            getattr(root, "id", None),
-        ):
-            if isinstance(cand, str) and cand and cand not in step_cids:
-                step_cids.append(cand)
-        explicit_steps = extract_latest_update_steps(step_roots, step_cids)
+        explicit_steps = extract_latest_update_steps(
+            step_roots,
+            step_cids,
+            conversation_store=conversation_store,
+            root_conv_id=getattr(root, "id", None),
+        )
         org_chart = build_org_chart(native_swarm, subagent_tree)
         workflow = build_workflow(native_swarm, subagent_tree, explicit_steps=explicit_steps)
+    else:
+        timeline = _load_session_timeline(conversation_store, root, step_roots, step_cids)
+        single_spec = _extract_single_agent_workflow_spec(timeline, root)
+        if single_spec is not None:
+            single_source, single_steps = single_spec
+            mode = "single"
+            workflow = build_workflow(
+                None,
+                subagent_tree,
+                single_source=single_source,
+                single_steps=single_steps,
+            )
 
     return {
         "ok": True,

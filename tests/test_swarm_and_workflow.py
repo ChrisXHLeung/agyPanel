@@ -854,6 +854,282 @@ class OrgChartAndWorkflowTests(unittest.TestCase):
                     403,
                 )
 
+    def test_extract_update_steps_prefers_transcript_full_when_compact_truncated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            cid = "single-full-vs-compact"
+            logs_dir = brain / cid / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+
+            # Compact transcript.jsonl has truncated args JSON
+            (logs_dir / "transcript.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "update_steps", "args": {"steps": '[{"title":"Cut off'}}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # transcript_full.jsonl has full valid JSON
+            (logs_dir / "transcript_full.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {
+                                "name": "update_steps",
+                                "args": {
+                                    "steps": json.dumps(
+                                        [
+                                            {"title": "Read config", "status": "done"},
+                                            {"title": "Patch service", "status": "in_progress"},
+                                            {"title": "Run tests", "status": "pending"},
+                                        ]
+                                    )
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            steps = service.extract_latest_update_steps([brain], [cid])
+            assert steps is not None
+            self.assertEqual(len(steps), 3)
+            self.assertEqual([s["title"] for s in steps], ["Read config", "Patch service", "Run tests"])
+            self.assertEqual([s["status"] for s in steps], ["done", "in_progress", "pending"])
+
+    def test_single_agent_workflow_update_steps(self) -> None:
+        conv = _FakeConv(
+            id="single_us",
+            title="Fix deployment",
+            live_status="running",
+            reported_model="Gemini 4 Neon (High)",
+        )
+        items = [
+            {"type": "message", "data": {"role": "user", "content": [{"type": "input_text", "text": "Fix deploy"}]}},
+            {
+                "type": "function_call",
+                "status": "completed",
+                "data": {
+                    "name": "update_steps",
+                    "call_id": "c1",
+                    "arguments": json.dumps(
+                        {
+                            "steps": [
+                                {"title": "Inspect deploy script", "status": "done"},
+                                {"title": "Patch bug", "status": "in_progress"},
+                                {"title": "Verify service", "status": "pending"},
+                            ]
+                        }
+                    ),
+                },
+            },
+            {
+                "type": "function_call",
+                "status": "in_progress",
+                "data": {
+                    "name": "edit_file",
+                    "call_id": "c2",
+                    "arguments": json.dumps({"Path": "/tmp/deploy.sh"}),
+                },
+            },
+        ]
+        store = _FakeStore([conv], items_by_conv={"single_us": items})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"HOME": tmp, "OMNIGENT_DATA_DIR": str(Path(tmp) / "om")},
+                clear=False,
+            ):
+                payload = service.load_session_swarm_payload(store, conv, "single_us")
+        self.assertEqual(payload["mode"], "single")
+        self.assertTrue(payload["has_data"])
+        self.assertIsNone(payload["org_chart"])
+        self.assertEqual(payload["active_count"], 0)
+        self.assertEqual(payload["total_count"], 0)
+        wf = payload["workflow"]
+        assert wf is not None
+        self.assertEqual(wf["source"], "steps")
+        self.assertEqual(wf["summary"]["total"], 3)
+        self.assertEqual(wf["summary"]["done"], 1)
+        self.assertEqual(wf["summary"]["in_progress"], 1)
+        self.assertEqual(wf["summary"]["current_step_index"], 2)
+        self.assertEqual(wf["summary"]["current_step_title"], "Patch bug")
+        self.assertIn("deploy.sh", wf["steps"][1]["owners"][0]["activity"])
+
+    def test_single_agent_workflow_journal_plan_and_status(self) -> None:
+        conv = _FakeConv(
+            id="single_jp",
+            title="Daily PatchMon",
+            live_status="running",
+            reported_model="Orchestrator (Neon)",
+        )
+        items = [
+            {"type": "message", "data": {"role": "user", "content": [{"type": "input_text", "text": "Run PatchMon"}]}},
+            {
+                "type": "function_call",
+                "status": "completed",
+                "data": {
+                    "name": "mcp__omnigent__sys_journal_write_plan",
+                    "call_id": "c1",
+                    "arguments": json.dumps(
+                        {
+                            "name": "PatchMon",
+                            "steps": [
+                                {"id": "trigger", "name": "Trigger updates", "goal": "Trigger all hosts"},
+                                {"id": "poll", "name": "Poll runs", "goal": "Wait for completion"},
+                                {"id": "notes", "name": "Write Notes", "goal": "Save report"},
+                            ],
+                        }
+                    ),
+                },
+            },
+            {
+                "type": "function_call",
+                "status": "completed",
+                "data": {
+                    "name": "mcp__omnigent__sys_journal_write_status",
+                    "call_id": "c2",
+                    "arguments": json.dumps({"step": "trigger", "status": "done", "text": "Triggered 6 hosts"}),
+                },
+            },
+            {
+                "type": "function_call",
+                "status": "completed",
+                "data": {
+                    "name": "mcp__omnigent__sys_journal_write_status",
+                    "call_id": "c3",
+                    "arguments": json.dumps({"step": "poll", "status": "started", "text": "Polling remaining 2 hosts"}),
+                },
+            },
+        ]
+        store = _FakeStore([conv], items_by_conv={"single_jp": items})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"HOME": tmp, "OMNIGENT_DATA_DIR": str(Path(tmp) / "om")},
+                clear=False,
+            ):
+                payload = service.load_session_swarm_payload(store, conv, "single_jp")
+        self.assertEqual(payload["mode"], "single")
+        wf = payload["workflow"]
+        assert wf is not None
+        self.assertEqual(wf["source"], "journal_plan")
+        self.assertEqual([s["status"] for s in wf["steps"]], ["done", "in_progress", "pending"])
+        self.assertEqual(wf["steps"][0]["detail"], "Triggered 6 hosts")
+        self.assertEqual(wf["steps"][1]["detail"], "Polling remaining 2 hosts")
+
+    def test_single_agent_workflow_exit_plan_mode_markdown(self) -> None:
+        plan_md = """# Upgrade Plan
+
+## Constraints
+- Never restart host service
+
+### Step 1: Backup database
+- Create SQLite backup before touching code
+
+### Step 2: Patch service
+- Update router and helpers
+
+### Step 3: Verify endpoints
+- Run unit tests and check HTTP 200
+
+### Re-plan if:
+- Tests fail twice
+"""
+        parsed = service.parse_plan_markdown_steps(plan_md)
+        self.assertEqual(
+            [s["title"] for s in parsed],
+            ["Backup database", "Patch service", "Verify endpoints"],
+        )
+        self.assertIn("SQLite backup", parsed[0]["detail"])
+
+        conv_running = _FakeConv(id="single_plan_run", title="Plan Run", live_status="running")
+        conv_done = _FakeConv(id="single_plan_done", title="Plan Done", live_status="idle")
+        plan_call = {
+            "type": "function_call",
+            "status": "completed",
+            "data": {"name": "exit_plan_mode", "call_id": "p1", "arguments": json.dumps({"plan": plan_md})},
+        }
+        items_running = [
+            {"type": "message", "data": {"role": "user", "content": [{"type": "input_text", "text": "Do upgrade"}]}},
+            plan_call,
+            {"type": "function_call", "status": "in_progress", "data": {"name": "run_command", "call_id": "r1", "arguments": json.dumps({"toolSummary": "Backing up"})}},
+        ]
+        items_done = [
+            {"type": "message", "data": {"role": "user", "content": [{"type": "input_text", "text": "Do upgrade"}]}},
+            plan_call,
+            {"type": "function_call", "status": "completed", "data": {"name": "run_command", "call_id": "r1", "arguments": json.dumps({"toolSummary": "Done"})}},
+            {"type": "message", "data": {"role": "assistant", "content": [{"type": "output_text", "text": "All complete."}]}},
+        ]
+        store = _FakeStore(
+            [conv_running, conv_done],
+            items_by_conv={"single_plan_run": items_running, "single_plan_done": items_done},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"HOME": tmp, "OMNIGENT_DATA_DIR": str(Path(tmp) / "om")},
+                clear=False,
+            ):
+                p_run = service.load_session_swarm_payload(store, conv_running, "single_plan_run")
+                p_done = service.load_session_swarm_payload(store, conv_done, "single_plan_done")
+        self.assertEqual(p_run["workflow"]["source"], "plan")
+        self.assertEqual([s["status"] for s in p_run["workflow"]["steps"]], ["in_progress", "pending", "pending"])
+        self.assertEqual(p_done["workflow"]["source"], "plan")
+        self.assertEqual([s["status"] for s in p_done["workflow"]["steps"]], ["done", "done", "done"])
+        self.assertEqual(p_done["workflow"]["summary"]["percent"], 100)
+
+    def test_single_agent_workflow_execution_trace_grouping(self) -> None:
+        conv_run = _FakeConv(id="single_trace_run", title="Debug issue", live_status="running")
+        conv_done = _FakeConv(id="single_trace_done", title="Debug done", live_status="idle")
+        base_calls = [
+            {"type": "message", "data": {"role": "user", "content": [{"type": "input_text", "text": "Fix timezone"}]}},
+            {"type": "function_call", "status": "completed", "data": {"name": "read_file", "call_id": "t1", "arguments": json.dumps({"Path": "/etc/timezone"})}},
+            {"type": "function_call", "status": "completed", "data": {"name": "read_file", "call_id": "t2", "arguments": json.dumps({"Path": "/etc/localtime"})}},
+            {"type": "function_call", "status": "completed", "data": {"name": "edit_file", "call_id": "t3", "arguments": json.dumps({"Path": "/home/user/app.py"})}},
+        ]
+        items_run = base_calls + [
+            {"type": "function_call", "status": "in_progress", "data": {"name": "run_command", "call_id": "t4", "arguments": json.dumps({"CommandLine": "python3 -m unittest", "toolSummary": "Run tests"})}},
+        ]
+        items_done = base_calls + [
+            {"type": "function_call", "status": "completed", "data": {"name": "run_command", "call_id": "t4", "arguments": json.dumps({"CommandLine": "python3 -m unittest", "toolSummary": "Run tests"})}},
+            {"type": "message", "data": {"role": "assistant", "content": [{"type": "output_text", "text": "Fixed and verified."}]}},
+        ]
+        store = _FakeStore(
+            [conv_run, conv_done],
+            items_by_conv={"single_trace_run": items_run, "single_trace_done": items_done},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"HOME": tmp, "OMNIGENT_DATA_DIR": str(Path(tmp) / "om")},
+                clear=False,
+            ):
+                p_run = service.load_session_swarm_payload(store, conv_run, "single_trace_run")
+                p_done = service.load_session_swarm_payload(store, conv_done, "single_trace_done")
+
+        wf_run = p_run["workflow"]
+        assert wf_run is not None
+        self.assertEqual(wf_run["source"], "execution_trace")
+        # Request + Inspect(2 merged) + Edit + Verify(in_progress) + Reply(pending) = 5 steps
+        self.assertEqual(len(wf_run["steps"]), 5)
+        self.assertEqual(
+            [s["status"] for s in wf_run["steps"]],
+            ["done", "done", "done", "in_progress", "pending"],
+        )
+        self.assertEqual(wf_run["summary"]["current_step_index"], 4)
+
+        wf_done = p_done["workflow"]
+        assert wf_done is not None
+        self.assertEqual([s["status"] for s in wf_done["steps"]], ["done", "done", "done", "done", "done"])
+        self.assertEqual(wf_done["summary"]["percent"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

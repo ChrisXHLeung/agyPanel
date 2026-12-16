@@ -19,10 +19,11 @@ from .swarm_service import (
     extract_latest_update_steps,
     load_session_swarm_payload,
     parse_native_swarm_dir,
+    parse_plan_markdown_steps,
 )
 from .widget import PANEL_WIDGET_JS, get_widget_js
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 __all__ = [
     "AgyModelsService",
@@ -40,6 +41,7 @@ __all__ = [
     "parse_agy_models_output",
     "parse_agy_quota_output",
     "parse_native_swarm_dir",
+    "parse_plan_markdown_steps",
     "register_routes",
     "resolve_agy_bin",
     "resolve_omnigent_dir",

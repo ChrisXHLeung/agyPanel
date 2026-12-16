@@ -653,9 +653,40 @@ sandbox.window.dispatchEvent = (evt, payload) => {
   documentMock.dispatchEvent("keydown", { key: "Escape" });
   assert(!drawer.classList.contains("open"), "Second Escape closes drawer");
 
-  // Reopen and verify Workflow fallback on older payload
+  // Reopen and verify single-agent Flowchart mode (mode: "single")
   tab.dispatchEvent("click", { stopPropagation() {}, preventDefault() {} });
   await new Promise((r) => setTimeout(r, 20));
+  nextSwarmPayload = {
+    ok: true,
+    has_data: true,
+    mode: "single",
+    active_count: 0,
+    total_count: 0,
+    native_swarm: null,
+    subagent_tree: null,
+    org_chart: null,
+    workflow: {
+      source: "plan",
+      summary: { total: 3, done: 1, skipped: 0, in_progress: 1, waiting: 0, blocked: 0, pending: 1, failed: 0, percent: 33, current_step_index: 2, current_step_title: "Implement feature" },
+      steps: [
+        { id: "step-1", index: 1, title: "Analyze codebase", detail: "Read routes and UI", status: "done", parallel: false, owners: [] },
+        { id: "step-2", index: 2, title: "Implement feature", detail: "Add flowchart", status: "in_progress", parallel: false, owners: [{ name: "Gemini 4 Neon", status: "working", activity: "edit_file: widget.py", session_id: null }] },
+        { id: "step-3", index: 3, title: "Run tests", detail: "Verify unit tests", status: "pending", parallel: false, owners: [] }
+      ],
+      handoffs: []
+    }
+  };
+  const refreshBtnSingle = findAll(drawer, ".btn").find((b) => b.textContent === "Refresh");
+  refreshBtnSingle.dispatchEvent("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert(findOne(drawer, ".prog-seg-bar"), "Segmented step progress bar should render");
+  assert.strictEqual(findAll(drawer, ".prog-seg").length, 3, "Segmented bar should have 3 step segments");
+  assert.strictEqual(findAll(drawer, ".wf-step").length, 3, "All 3 single-agent workflow step cards should render");
+  assert.strictEqual(findOne(drawer, ".org-header-btn"), null, "Single-agent mode should hide Org chart button");
+  assert(!drawer.textContent.includes("Details"), "Single-agent mode should omit multi-agent Details sub-tab");
+  assert(tab.textContent.includes("1/3"), "Right-edge tab should show single-agent step progress badge 1/3");
+
+  // Verify Workflow fallback on older incomplete swarm payload
   nextSwarmPayload = { ok: true, has_data: true, mode: "swarm", native_swarm: { title: "Old", board_total: 0, counts: {}, members: [], threads: [] } };
   const refreshBtn = findAll(drawer, ".btn").find((b) => b.textContent === "Refresh");
   refreshBtn.dispatchEvent("click");

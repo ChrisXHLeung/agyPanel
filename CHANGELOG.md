@@ -2,6 +2,19 @@
 
 All notable changes to `agyPanel` (formerly `omPlugin` / `om-plugin-agy`) are documented in this file.
 
+## [v0.5.0] - 2026-12-16
+
+### Universal Workflow Flowchart for single-agent & multi-agent sessions
+- Extended `load_session_swarm_payload` and `build_workflow` so **every active or historical session** — including standard single-agent conversations with no Swarm and no Subagents (`mode: "single"`) — displays a visual Workflow Flowchart showing how the AI broke down the task, total step count, and current active step.
+- Added multi-source single-agent workflow extraction in strict priority order:
+  1. Explicit checklists (`update_steps`, `TodoWrite`, `update_plan`) read from `ConversationStore` items and `transcript_full.jsonl` first (fixing compact `transcript.jsonl` argument truncation).
+  2. Session journal plans & step updates (`sys_journal_write_plan` / `sys_journal_write_status`).
+  3. Markdown plans from `exit_plan_mode` (`parse_plan_markdown_steps`).
+  4. Semantic execution-phase trace (`execution_trace`) grouping consecutive inspect, edit, verify, wait, and action tool calls.
+- Upgraded `widget.py` with a segmented per-step progress bar (`.prog-seg-bar`), step-count progress badges on the right-edge `agyPanel` tab, streamlined single-agent drawer view (without empty `Details`/`Org chart` tabs), and single-agent entries in **Global recent**.
+
+---
+
 ## [v0.4.1] - 2026-12-16
 
 ### Fix Org Chart `View session` 404 & add inline `/swarm` worker transcript viewer

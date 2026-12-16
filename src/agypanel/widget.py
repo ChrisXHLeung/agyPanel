@@ -17,7 +17,7 @@ PANEL_WIDGET_JS = r"""(() => {
   })();
   const omT = (zh, en) => (OM_LANG_ZH ? zh : en);
   if (window.__AGY_PANEL__) return;
-  window.__AGY_PANEL__ = { version: "0.4.1" };
+  window.__AGY_PANEL__ = { version: "0.5.0" };
 
   const BASE_PATH = (typeof window.__OMNIGENT_BASE_PATH__ === "string"
     ? window.__OMNIGENT_BASE_PATH__
@@ -856,6 +856,36 @@ PANEL_WIDGET_JS = r"""(() => {
       background: var(--status-green, #2ea65c);
       transition: width 0.2s ease;
     }
+    .prog-seg-bar {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      height: 8px;
+    }
+    .prog-seg {
+      flex: 1 1 0;
+      height: 100%;
+      min-width: 6px;
+      border-radius: 9999px;
+      background: rgba(120, 120, 130, 0.2);
+      transition: background-color 0.2s ease, transform 0.15s ease;
+    }
+    .prog-seg.done {
+      background: var(--status-green, #2ea65c);
+    }
+    .prog-seg.skipped {
+      background: rgba(120, 120, 130, 0.42);
+    }
+    .prog-seg.in_progress {
+      background: var(--status-blue, #3b8ff5);
+      box-shadow: 0 0 0 1px rgba(59, 143, 245, 0.28);
+    }
+    .prog-seg.waiting, .prog-seg.blocked {
+      background: var(--status-yellow, #d4972a);
+    }
+    .prog-seg.failed {
+      background: var(--status-red, #f04858);
+    }
     .prog-meta {
       display: flex;
       align-items: center;
@@ -906,6 +936,9 @@ PANEL_WIDGET_JS = r"""(() => {
     .wf-step.blocked {
       border-color: rgba(212, 151, 42, 0.45);
     }
+    .wf-step.skipped {
+      opacity: 0.72;
+    }
     .wf-step-top {
       display: flex;
       align-items: center;
@@ -954,6 +987,10 @@ PANEL_WIDGET_JS = r"""(() => {
     .wf-step-icon.failed {
       background: rgba(240, 72, 88, 0.16);
       color: var(--status-red, #f04858);
+    }
+    .wf-step-icon.skipped {
+      background: rgba(120, 120, 130, 0.16);
+      color: var(--muted-foreground, #71717a);
     }
     .wf-step-title {
       font-size: 12px;
@@ -1727,6 +1764,9 @@ PANEL_WIDGET_JS = r"""(() => {
   function workflowSourceLabel(src) {
     switch (src) {
       case "steps": return omT("步骤清单", "Steps");
+      case "journal_plan": return omT("任务计划", "Task plan");
+      case "plan": return omT("执行计划", "Plan");
+      case "execution_trace": return omT("执行步骤", "Execution steps");
       case "swarm_threads": return omT("协作线程", "Threads");
       case "subagent_waves": return omT("子代理波次", "Waves");
       default: return src || "";
@@ -1735,10 +1775,13 @@ PANEL_WIDGET_JS = r"""(() => {
 
   function renderProgressCollapsible(workflow) {
     const summary = workflow?.summary || {};
-    const total = Number(summary.total || 0);
+    const steps = Array.isArray(workflow?.steps) ? workflow.steps : [];
+    const total = Number(summary.total || steps.length || 0);
     const done = Number(summary.done || 0);
-    const pct = Math.max(0, Math.min(100, Number(summary.percent || (total > 0 ? Math.round((done / total) * 100) : 0))));
-    const rem = Math.max(0, total - done);
+    const skipped = Number(summary.skipped || 0);
+    const pct = Math.max(0, Math.min(100, Number(summary.percent || (total > 0 ? Math.round(((done + skipped) / total) * 100) : 0))));
+    const rem = Math.max(0, total - done - skipped);
+    const failed = Number(summary.failed || 0);
 
     return createCollapsibleCard(
       "workflow_progress",
@@ -1748,21 +1791,47 @@ PANEL_WIDGET_JS = r"""(() => {
         const wrap = document.createElement("div");
         wrap.className = "prog-wrap";
 
-        const track = document.createElement("div");
-        track.className = "prog-track";
-        const fill = document.createElement("div");
-        fill.className = "prog-fill";
-        fill.style.width = `${pct}%`;
-        track.append(fill);
+        if (steps.length > 0) {
+          const segBar = document.createElement("div");
+          segBar.className = "prog-seg-bar";
+          for (let i = 0; i < steps.length; i++) {
+            const stItem = steps[i];
+            const st = stItem.status || "pending";
+            const seg = document.createElement("div");
+            seg.className = `prog-seg ${st}`.trim();
+            const stepNum = stItem.index ?? (i + 1);
+            const stepTitle = stItem.title || omT(`步骤 ${stepNum}`, `Step ${stepNum}`);
+            seg.title = `#${stepNum} ${stepTitle} · ${statusBadgeLabel(st)}`;
+            segBar.append(seg);
+          }
+          wrap.append(segBar);
+        } else {
+          const track = document.createElement("div");
+          track.className = "prog-track";
+          const fill = document.createElement("div");
+          fill.className = "prog-fill";
+          fill.style.width = `${pct}%`;
+          track.append(fill);
+          wrap.append(track);
+        }
 
         const meta = document.createElement("div");
         meta.className = "prog-meta";
         const curr = document.createElement("div");
         curr.className = "prog-curr";
-        if (summary.current_step_title) {
+        if (total > 0 && rem === 0 && failed === 0) {
           const badge = document.createElement("span");
-          badge.className = "st-badge working";
-          badge.textContent = omT("当前步骤", "Current");
+          badge.className = "st-badge done";
+          badge.textContent = omT("全部完成", "Completed");
+          const ct = document.createElement("span");
+          ct.className = "prog-curr-title";
+          ct.textContent = `${total}/${total}`;
+          curr.append(badge, ct);
+        } else if (summary.current_step_title) {
+          const badge = document.createElement("span");
+          const currIdx = summary.current_step_index || 1;
+          badge.className = `st-badge ${failed > 0 && Number(summary.in_progress || 0) === 0 ? "failed" : "working"}`.trim();
+          badge.textContent = total > 0 ? omT(`第 ${currIdx}/${total} 步`, `Step ${currIdx}/${total}`) : omT("当前步骤", "Current");
           const ct = document.createElement("span");
           ct.className = "prog-curr-title";
           ct.textContent = summary.current_step_title;
@@ -1777,7 +1846,7 @@ PANEL_WIDGET_JS = r"""(() => {
         remEl.textContent = omT(`剩余 ${rem} 步`, `${rem} left`);
         meta.append(curr, remEl);
 
-        wrap.append(track, meta);
+        wrap.append(meta);
         box.append(wrap);
       }
     );
@@ -1793,6 +1862,8 @@ PANEL_WIDGET_JS = r"""(() => {
       icon.append(dot);
     } else if (st === "done") {
       icon.textContent = "✓";
+    } else if (st === "skipped") {
+      icon.textContent = "–";
     } else if (st === "waiting" || st === "blocked") {
       icon.textContent = "⏸";
     } else if (st === "failed") {
@@ -2833,6 +2904,10 @@ PANEL_WIDGET_JS = r"""(() => {
     swarmChevron.textContent = swarmOpen ? "›" : "‹";
 
     const qSum = quotaData?.ok ? buildQuotaSummary(quotaData.pools) : null;
+    const ws = swarmData?.workflow?.summary || null;
+    const wfTotal = Number(ws?.total || 0);
+    const wfDone = Number(ws?.done || 0) + Number(ws?.skipped || 0);
+    const wfInProgress = Number(ws?.in_progress || 0);
     const tipParts = [];
     if (activeCnt > 0) {
       swarmDot.className = "pulse-dot";
@@ -2847,6 +2922,21 @@ PANEL_WIDGET_JS = r"""(() => {
       swarmTabCount.className = "swarm-count";
       swarmTabCount.style.display = "inline-flex";
       tipParts.push(omT(`共 ${totalCnt} 个子代理/分工记录`, `${totalCnt} subagent/assignment record(s)`));
+    } else if (wfTotal > 0) {
+      if (wfInProgress > 0) {
+        swarmDot.className = "pulse-dot";
+        swarmTabCount.textContent = `${wfDone}/${wfTotal}`;
+        swarmTabCount.className = "swarm-count live";
+        swarmTabCount.style.display = "inline-flex";
+        tipParts.push(omT(`当前步骤 ${ws.current_step_index || 1}/${wfTotal} · ${ws.current_step_title || ""}`, `Step ${ws.current_step_index || 1}/${wfTotal} · ${ws.current_step_title || ""}`));
+      } else {
+        const sev = quotaData?.ok ? worstQuotaSeverity(quotaData.pools) : "muted";
+        swarmDot.className = `dot ${sev}`.trim();
+        swarmTabCount.textContent = `${wfDone}/${wfTotal}`;
+        swarmTabCount.className = "swarm-count";
+        swarmTabCount.style.display = "inline-flex";
+        tipParts.push(omT(`流程进度 ${wfDone}/${wfTotal} 步`, `Workflow ${wfDone}/${wfTotal} steps`));
+      }
     } else {
       const sev = quotaData?.ok ? worstQuotaSeverity(quotaData.pools) : "muted";
       swarmDot.className = `dot ${sev}`.trim();
@@ -3003,7 +3093,7 @@ PANEL_WIDGET_JS = r"""(() => {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = currentSessionId || inspectId
-        ? omT("该会话暂无 Swarm 或子代理分工记录", "No Swarm or subagent records for this session")
+        ? omT("该会话暂无流程或子代理记录", "No workflow or subagent records for this session")
         : omT("当前不在会话页，可切换至全局近期查看", "Not on a session page; switch to Global recent to browse");
       body.append(empty);
 
@@ -3012,7 +3102,7 @@ PANEL_WIDGET_JS = r"""(() => {
         goGlobal.type = "button";
         goGlobal.className = "btn";
         goGlobal.style.alignSelf = "center";
-        goGlobal.textContent = omT("查看全局近期子代理", "View recent subagents globally");
+        goGlobal.textContent = omT("查看全局近期流程", "View recent sessions globally");
         goGlobal.addEventListener("click", () => {
           swarmScope = "global";
           swarmInspectSessionId = null;
@@ -3025,6 +3115,43 @@ PANEL_WIDGET_JS = r"""(() => {
 
     const ns = d.native_swarm;
     const tree = d.subagent_tree;
+    const hasMultiAgent = Boolean(ns) || Boolean(tree && Array.isArray(tree.subagents) && tree.subagents.length > 0);
+
+    if (!hasMultiAgent && d.workflow) {
+      const ws = d.workflow.summary || {};
+      const inProgCnt = Number(ws.in_progress || 0);
+      const remCnt = Number(ws.pending || 0) + Number(ws.waiting || 0) + Number(ws.blocked || 0);
+      const doneStepCnt = Number(ws.done || 0) + Number(ws.skipped || 0);
+      const errStepCnt = Number(ws.failed || 0);
+
+      const statsBar = document.createElement("div");
+      statsBar.className = "stats-bar";
+      for (const [val, lbl] of [
+        [inProgCnt, omT("进行中", "In progress")],
+        [remCnt, omT("待执行", "Remaining")],
+        [doneStepCnt, omT("已完成", "Done")],
+        [errStepCnt, omT("异常", "Errors")],
+      ]) {
+        const box = document.createElement("div");
+        box.className = "stat-box";
+        const vEl = document.createElement("span");
+        vEl.className = "stat-val";
+        vEl.textContent = String(val);
+        const lEl = document.createElement("span");
+        lEl.className = "stat-lbl";
+        lEl.textContent = lbl;
+        box.append(vEl, lEl);
+        statsBar.append(box);
+      }
+      body.append(statsBar);
+
+      if (d.workflow.summary) {
+        body.append(renderProgressCollapsible(d.workflow));
+      }
+      body.append(renderWorkflowStepsCollapsible(d.workflow));
+      return;
+    }
+
     const sc = ns?.counts || {};
     const tc = tree?.counts || {};
 
@@ -3287,13 +3414,13 @@ PANEL_WIDGET_JS = r"""(() => {
     body.append(
       createCollapsibleCard(
         "global_sessions",
-        omT("近期 Swarm / 子代理会话", "Recent Swarm / Subagent sessions"),
+        omT("近期会话流程", "Recent session workflows"),
         omT(`${sessions.length} 个会话`, `${sessions.length} session(s)`),
         (box) => {
           if (sessions.length === 0) {
             const empty = document.createElement("div");
             empty.className = "empty";
-            empty.textContent = swarmLoading ? omT("正在加载全局子代理记录…", "Loading global subagent records…") : omT("近期暂无包含 Swarm 或子代理的会话", "No recent sessions with Swarm or subagents");
+            empty.textContent = swarmLoading ? omT("正在加载近期会话记录…", "Loading recent session records…") : omT("近期暂无可展示的会话记录", "No recent sessions available");
             box.append(empty);
             return;
           }
@@ -3320,13 +3447,22 @@ PANEL_WIDGET_JS = r"""(() => {
             badges.className = "sub-badges";
             const modeBadge = document.createElement("span");
             modeBadge.className = "st-badge";
-            modeBadge.textContent = s.mode === "both" ? "Swarm+Sub" : s.mode === "swarm" ? "Swarm" : "Subagents";
+            modeBadge.textContent = s.mode === "both" ? "Swarm+Sub" : s.mode === "swarm" ? "Swarm" : s.mode === "single" ? omT("单代理", "Single") : "Subagents";
             badges.append(modeBadge);
 
-            const cntBadge = document.createElement("span");
-            cntBadge.className = `st-badge ${s.active_count > 0 ? "working" : ""}`.trim();
-            cntBadge.textContent = s.active_count > 0 ? omT(`${s.active_count}/${s.total_count} 活跃`, `${s.active_count}/${s.total_count} active`) : omT(`共 ${s.total_count}`, `${s.total_count} total`);
-            badges.append(cntBadge);
+            if (s.mode === "single") {
+              if (s.active_count > 0) {
+                const actBadge = document.createElement("span");
+                actBadge.className = "st-badge working";
+                actBadge.textContent = omT("运行中", "Running");
+                badges.append(actBadge);
+              }
+            } else {
+              const cntBadge = document.createElement("span");
+              cntBadge.className = `st-badge ${s.active_count > 0 ? "working" : ""}`.trim();
+              cntBadge.textContent = s.active_count > 0 ? omT(`${s.active_count}/${s.total_count} 活跃`, `${s.active_count}/${s.total_count} active`) : omT(`共 ${s.total_count}`, `${s.total_count} total`);
+              badges.append(cntBadge);
+            }
 
             top.append(title, badges);
             cardEl.append(top);
@@ -3349,7 +3485,7 @@ PANEL_WIDGET_JS = r"""(() => {
             timeEl.textContent = omT(`更新于 ${formatEpochRelative(s.updated_at)}`, `Updated ${formatEpochRelative(s.updated_at)}`);
             const inspectHint = document.createElement("span");
             inspectHint.className = "sub-link";
-            inspectHint.textContent = omT("展开分工 →", "Expand →");
+            inspectHint.textContent = s.mode === "single" ? omT("查看流程图 →", "View flowchart →") : omT("展开分工 →", "Expand →");
             meta.append(timeEl, inspectHint);
             cardEl.append(meta);
 
