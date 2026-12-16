@@ -369,9 +369,9 @@ def register_routes(
             headers={"Cache-Control": "no-store"},
         )
 
-    @router.get("/usage/om-agy-panel.js", response_model=None)
-    async def get_om_agy_panel_js(request: Request) -> Response:
-        """Serve the unified Shadow DOM AGY panel widget script."""
+    @router.get("/usage/agypanel.js", response_model=None)
+    async def get_agypanel_js(request: Request) -> Response:
+        """Serve the agyPanel Shadow DOM widget script."""
         headers = {
             "Cache-Control": "no-cache",
             "ETag": PANEL_WIDGET_ETAG,

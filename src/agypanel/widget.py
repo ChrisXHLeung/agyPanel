@@ -1,4 +1,4 @@
-"""Unified Shadow DOM frontend widget for AGY (Swarm/Subagents, Model Switcher, and Quota)."""
+"""agyPanel Shadow DOM frontend widget for Omnigent (Swarm/Subagents, Model Switcher, and Quota)."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ PANEL_WIDGET_JS = r"""(() => {
     }
   })();
   const omT = (zh, en) => (OM_LANG_ZH ? zh : en);
-  if (window.__OM_PLUGIN_AGY__) return;
-  window.__OM_PLUGIN_AGY__ = { version: "0.3.0" };
+  if (window.__AGY_PANEL__) return;
+  window.__AGY_PANEL__ = { version: "0.4.0" };
 
   const BASE_PATH = (typeof window.__OMNIGENT_BASE_PATH__ === "string"
     ? window.__OMNIGENT_BASE_PATH__
@@ -26,10 +26,10 @@ PANEL_WIDGET_JS = r"""(() => {
   const QUOTA_URL = `${BASE_PATH}/v1/usage/quota`;
   const MODELS_URL = `${BASE_PATH}/v1/usage/agy-models`;
   const SESSION_URL_PREFIX = `${BASE_PATH}/v1/usage/agy-session`;
-  const ROOT_ID = "om-plugin-agy-root";
-  const TAB_Y_STORAGE_KEY = "omnigent:omplugin-agy-tab-y";
-  const DRAWER_WIDTH_STORAGE_KEY = "omnigent:omplugin-agy-drawer-width";
-  const SECTIONS_STORAGE_KEY = "omnigent:omplugin-agy-sections";
+  const ROOT_ID = "agypanel-root";
+  const TAB_Y_STORAGE_KEY = "omnigent:agypanel-tab-y";
+  const DRAWER_WIDTH_STORAGE_KEY = "omnigent:agypanel-drawer-width";
+  const SECTIONS_STORAGE_KEY = "omnigent:agypanel-sections";
   const SVG_NS = "http://www.w3.org/2000/svg";
   const SWARM_OPEN_POLL_MS = 5000;
   const SWARM_BG_POLL_MS = 15000;
@@ -172,7 +172,7 @@ PANEL_WIDGET_JS = r"""(() => {
 
   const rootHost = document.getElementById(ROOT_ID) || document.createElement("div");
   rootHost.id = ROOT_ID;
-  rootHost.setAttribute("data-om-plugin", "agy");
+  rootHost.setAttribute("data-om-plugin", "agyPanel");
   const rootShadow = rootHost.shadowRoot || rootHost.attachShadow({ mode: "open" });
   rootShadow.textContent = "";
 
@@ -1281,7 +1281,7 @@ PANEL_WIDGET_JS = r"""(() => {
   swarmTab.type = "button";
   swarmTab.className = "swarm-tab";
   swarmTab.setAttribute("aria-expanded", "false");
-  swarmTab.setAttribute("aria-label", omT("AGY 控制台面板", "AGY control panel"));
+  swarmTab.setAttribute("aria-label", omT("agyPanel 面板", "agyPanel"));
 
   const swarmChevron = document.createElement("span");
   swarmChevron.className = "swarm-tab-chevron";
@@ -1289,7 +1289,7 @@ PANEL_WIDGET_JS = r"""(() => {
   const swarmDot = document.createElement("span");
   swarmDot.className = "dot";
   const swarmTabLabel = document.createElement("span");
-  swarmTabLabel.textContent = "AGY";
+  swarmTabLabel.textContent = "agyPanel";
   const swarmTabCount = document.createElement("span");
   swarmTabCount.className = "swarm-count";
   swarmTabCount.style.display = "none";
@@ -1297,7 +1297,7 @@ PANEL_WIDGET_JS = r"""(() => {
 
   const drawer = document.createElement("aside");
   drawer.className = "drawer";
-  drawer.setAttribute("aria-label", omT("AGY 控制台面板", "AGY control panel"));
+  drawer.setAttribute("aria-label", omT("agyPanel 面板", "agyPanel"));
 
   const orgModalBackdrop = document.createElement("div");
   orgModalBackdrop.className = "org-modal-backdrop";
@@ -3508,7 +3508,7 @@ PANEL_WIDGET_JS = r"""(() => {
     titleCol.className = "title-col";
     const title = document.createElement("div");
     title.className = "title";
-    title.textContent = omT("AGY 控制台", "AGY Panel");
+    title.textContent = "agyPanel";
     const sub = document.createElement("div");
     sub.className = "subtitle";
     sub.textContent = swarmLoading

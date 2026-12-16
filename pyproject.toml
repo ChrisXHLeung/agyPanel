@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "om-plugin-agy"
-version = "0.3.0"
-description = "Unified Antigravity (AGY) plugin for Omnigent: Swarm & Subagent workflow/org-chart panel, live session model switcher, and 5-hour/weekly quota monitor."
+name = "agyPanel"
+version = "0.4.0"
+description = "agyPanel — Unified Antigravity (AGY) plugin for Omnigent: Swarm & Subagent workflow/org-chart panel, live session model switcher, and 5-hour/weekly quota monitor."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -17,7 +17,8 @@ Homepage = "https://github.com/ChrisXHLeung/agyPanel"
 Repository = "https://github.com/ChrisXHLeung/agyPanel"
 
 [project.scripts]
-om-plugin-agy = "om_plugin_agy.cli:main"
+agyPanel = "agypanel.cli:main"
+agypanel = "agypanel.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

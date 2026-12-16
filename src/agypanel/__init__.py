@@ -1,4 +1,4 @@
-"""Unified Antigravity (AGY) plugin for Omnigent: Swarm/Subagents, Live Model Switcher, and Quota Monitor."""
+"""agyPanel — Unified Antigravity (AGY) plugin for Omnigent: Swarm/Subagents, Live Model Switcher, and Quota Monitor."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from .swarm_service import (
 )
 from .widget import PANEL_WIDGET_JS, get_widget_js
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "AgyModelsService",

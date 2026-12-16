@@ -1,4 +1,4 @@
-"""Unit, FastAPI TestClient, installer, i18n, and JS syntax tests for unified om-plugin-agy-quota."""
+"""Unit, FastAPI TestClient, installer, i18n, and JS syntax tests for agyPanel quota & model switching."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ SRC_ROOT = PACKAGE_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from om_plugin_agy import routes, quota_service as service, widget  # noqa: E402
+from agypanel import routes, quota_service as service, widget  # noqa: E402
 
 
 def _assert_widget_i18n(testcase: unittest.TestCase, js: str) -> None:
@@ -171,7 +171,7 @@ class ParseQuotaAndModelsTests(unittest.TestCase):
         )
 
     def test_no_hardcoded_home_paths_in_src(self) -> None:
-        for py_file in (SRC_ROOT / "om_plugin_agy_quota").glob("*.py"):
+        for py_file in (SRC_ROOT / "agypanel").glob("*.py"):
             content = py_file.read_text(encoding="utf-8")
             self.assertNotIn("/home/chris/", content, f"Hardcoded home path in {py_file}")
 
@@ -185,10 +185,10 @@ class ParseQuotaAndModelsTests(unittest.TestCase):
                 self.assertEqual(service.resolve_agy_bin(), str(fake_bin))
 
             with mock.patch.dict(os.environ, {"OMNIGENT_AGY_BIN": "/nonexistent/agy"}, clear=False):
-                with mock.patch("om_plugin_agy.quota_service.shutil.which", return_value="/usr/local/bin/agy"):
+                with mock.patch("agypanel.quota_service.shutil.which", return_value="/usr/local/bin/agy"):
                     self.assertEqual(service.resolve_agy_bin(), "/usr/local/bin/agy")
 
-                with mock.patch("om_plugin_agy.quota_service.shutil.which", return_value=None):
+                with mock.patch("agypanel.quota_service.shutil.which", return_value=None):
                     expected = str(Path.home() / ".local" / "bin" / "agy")
                     self.assertEqual(service.resolve_agy_bin(), expected)
 
@@ -351,13 +351,13 @@ class RoutesTests(unittest.TestCase):
         self.assertTrue(m_resp.json()["ok"])
         self.assertEqual(len(m_resp.json()["models"]), 2)
 
-        js_resp = client.get("/v1/usage/om-agy-panel.js")
+        js_resp = client.get("/v1/usage/agypanel.js")
         self.assertEqual(js_resp.status_code, 200)
         self.assertIn("javascript", js_resp.headers["content-type"])
         self.assertEqual(js_resp.headers.get("x-content-type-options"), "nosniff")
         etag = js_resp.headers["etag"]
 
-        not_mod = client.get("/v1/usage/om-agy-panel.js", headers={"If-None-Match": f"W/{etag}"})
+        not_mod = client.get("/v1/usage/agypanel.js", headers={"If-None-Match": f"W/{etag}"})
         self.assertEqual(not_mod.status_code, 304)
 
     def test_session_inspect_and_switch_live_busy_asleep(self) -> None:

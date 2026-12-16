@@ -23,7 +23,7 @@ SRC_ROOT = PACKAGE_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from om_plugin_agy import cli, installer, quota_service, routes, swarm_service, widget  # noqa: E402
+from agypanel import cli, installer, quota_service, routes, swarm_service, widget  # noqa: E402
 
 
 def _assert_widget_i18n(testcase: unittest.TestCase, js: str) -> None:
@@ -141,7 +141,7 @@ class FakeConversationStore:
 
 class UnifiedPanelPluginTests(unittest.TestCase):
     def test_no_hardcoded_user_home_in_src(self) -> None:
-        for py_file in (SRC_ROOT / "om_plugin_agy").glob("*.py"):
+        for py_file in (SRC_ROOT / "agypanel").glob("*.py"):
             content = py_file.read_text(encoding="utf-8")
             self.assertNotIn("/home/chris", content, f"Hardcoded path in {py_file}")
 
@@ -235,13 +235,13 @@ class UnifiedPanelPluginTests(unittest.TestCase):
 
     def test_widget_route_etag_i18n_and_js_syntax(self) -> None:
         client = self._build_store_and_client()
-        res = client.get("/v1/usage/om-agy-panel.js")
+        res = client.get("/v1/usage/agypanel.js")
         self.assertEqual(res.status_code, 200)
         self.assertIn("application/javascript", res.headers["content-type"])
         etag = res.headers["etag"]
         self.assertEqual(etag, widget.PANEL_WIDGET_ETAG)
 
-        not_mod = client.get("/v1/usage/om-agy-panel.js", headers={"If-None-Match": etag})
+        not_mod = client.get("/v1/usage/agypanel.js", headers={"If-None-Match": etag})
         self.assertEqual(not_mod.status_code, 304)
 
         js = res.text
@@ -250,11 +250,11 @@ class UnifiedPanelPluginTests(unittest.TestCase):
         self.assertNotIn(".swarm-backdrop", js)
         self.assertNotIn("innerHTML", js)
         for token in (
-            "window.__OM_PLUGIN_AGY__",
-            "om-plugin-agy-root",
-            "omnigent:omplugin-agy-tab-y",
-            "omnigent:omplugin-agy-drawer-width",
-            "omnigent:omplugin-agy-sections",
+            "window.__AGY_PANEL__",
+            "agypanel-root",
+            "omnigent:agypanel-tab-y",
+            "omnigent:agypanel-drawer-width",
+            "omnigent:agypanel-sections",
             "/v1/usage/swarm",
             "/v1/usage/quota",
             "/v1/usage/agy-models",
@@ -567,11 +567,11 @@ sandbox.window.dispatchEvent = (evt, payload) => {
 
   // No bottom-left floating dock; single unified root
   assert.strictEqual(findById(body, "omnigent-omplugin-dock"), null, "No bottom-left dock should exist");
-  const root = findById(body, "om-plugin-agy-root");
-  assert(root && root.shadowRoot, "Unified #om-plugin-agy-root shadow host should exist");
+  const root = findById(body, "agypanel-root");
+  assert(root && root.shadowRoot, "Unified #agypanel-root shadow host should exist");
 
   const tab = findOne(root.shadowRoot, ".swarm-tab");
-  assert(tab && tab.textContent.includes("AGY"), "Right-edge AGY tab should exist");
+  assert(tab && tab.textContent.includes("agyPanel"), "Right-edge agyPanel tab should exist");
 
   // Click opens non-blocking right drawer
   tab.dispatchEvent("click", { stopPropagation() {}, preventDefault() {} });
@@ -589,7 +589,7 @@ sandbox.window.dispatchEvent = (evt, payload) => {
   assert(bottomDock.textContent.includes("Remaining quota"), "Quota card should render inside bottom dock");
   assert(bottomDock.textContent.includes("82%"), "Quota bar value should render");
 
-  // Collapse a module and verify persistence in omnigent:omplugin-agy-sections
+  // Collapse a module and verify persistence in omnigent:agypanel-sections
   const modCards = findAll(drawer, ".mod-card");
   assert(modCards.length >= 4, "All drawer sections should be collapsible .mod-card modules");
   const targetKey = modCards[0].getAttribute("data-section-key");
@@ -597,7 +597,7 @@ sandbox.window.dispatchEvent = (evt, payload) => {
   findOne(modCards[0], ".mod-head").dispatchEvent("click");
   const collapsedCard = findAll(drawer, ".mod-card").find((c) => c.getAttribute("data-section-key") === targetKey);
   assert(collapsedCard && collapsedCard.classList.contains("collapsed"), "Clicking .mod-head should collapse module");
-  assert(storage.has("omnigent:omplugin-agy-sections"), "Collapse state should persist in localStorage");
+  assert(storage.has("omnigent:agypanel-sections"), "Collapse state should persist in localStorage");
   findOne(collapsedCard, ".mod-head").dispatchEvent("click");
   const expandedCard = findAll(drawer, ".mod-card").find((c) => c.getAttribute("data-section-key") === targetKey);
   assert(expandedCard && !expandedCard.classList.contains("collapsed"), "Second click should expand module back");
@@ -674,14 +674,14 @@ class InstallerAndCliTests(unittest.TestCase):
             usage_path = omni_dir / "server" / "routes" / "usage.py"
             app_path = omni_dir / "server" / "app.py"
 
-            # Pre-seed ALL THREE legacy plugin blocks + sibling unrelated plugin block
+            # Pre-seed ALL FOUR legacy plugin blocks + sibling unrelated plugin block
             legacy_usage = "".join(
                 f"    # --- om-plugin:{lid}:start ---\n    # old {lid}\n    # --- om-plugin:{lid}:end ---\n"
-                for lid in ("agy-quota", "agy-model-switcher", "agy-swarm-panel", "other-plugin")
+                for lid in ("agy", "agy-quota", "agy-model-switcher", "agy-swarm-panel", "other-plugin")
             )
             legacy_app = "".join(
                 f"    # --- om-plugin:{lid}:start ---\n    # app {lid}\n    # --- om-plugin:{lid}:end ---\n"
-                for lid in ("agy-quota", "agy-model-switcher", "agy-swarm-panel", "other-plugin")
+                for lid in ("agy", "agy-quota", "agy-model-switcher", "agy-swarm-panel", "other-plugin")
             )
             usage_path.write_text(
                 orig_usage_text.replace("    return router", legacy_usage + "    return router", 1),
@@ -701,12 +701,12 @@ class InstallerAndCliTests(unittest.TestCase):
             compile(patched_usage, str(usage_path), "exec")
             compile(patched_app, str(app_path), "exec")
 
-            for lid in ("agy-quota", "agy-model-switcher", "agy-swarm-panel"):
-                self.assertNotIn(f"om-plugin:{lid}", patched_usage)
-                self.assertNotIn(f"om-plugin:{lid}", patched_app)
+            for lid in ("agy", "agy-quota", "agy-model-switcher", "agy-swarm-panel"):
+                self.assertNotIn(f"om-plugin:{lid}:", patched_usage)
+                self.assertNotIn(f"om-plugin:{lid}:", patched_app)
             self.assertIn("om-plugin:other-plugin", patched_usage)
             self.assertIn("om-plugin:other-plugin", patched_app)
-            self.assertIn('<script defer src="{base_path}/v1/usage/om-agy-panel.js"></script>', patched_app)
+            self.assertIn('<script defer src="{base_path}/v1/usage/agypanel.js"></script>', patched_app)
 
             # Idempotent re-install
             res2 = installer.install(omni_dir)
@@ -727,7 +727,7 @@ class InstallerAndCliTests(unittest.TestCase):
                 "/usage/agy-session/{session_id}",
                 "/usage/agy-session/{session_id}/model",
                 "/usage/swarm",
-                "/usage/om-agy-panel.js",
+                "/usage/agypanel.js",
             ):
                 self.assertIn(p, route_paths)
 

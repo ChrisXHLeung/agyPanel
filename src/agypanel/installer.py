@@ -1,4 +1,4 @@
-"""Idempotent marker-based installer/uninstaller for unified om-plugin-agy."""
+"""Idempotent marker-based installer/uninstaller for agyPanel."""
 
 from __future__ import annotations
 
@@ -6,22 +6,22 @@ import re
 from pathlib import Path
 from typing import Any
 
-PLUGIN_ID = "agy"
+PLUGIN_ID = "agyPanel"
 START_MARKER = f"# --- om-plugin:{PLUGIN_ID}:start ---"
 END_MARKER = f"# --- om-plugin:{PLUGIN_ID}:end ---"
 
 _USAGE_SNIPPET_LINES = (
     START_MARKER,
-    "from om_plugin_agy.routes import register_routes as _om_register_agy",
-    "_om_register_agy(router, auth_provider=auth_provider, conversation_store=conversation_store)",
+    "from agypanel.routes import register_routes as _agypanel_register",
+    "_agypanel_register(router, auth_provider=auth_provider, conversation_store=conversation_store)",
     END_MARKER,
 )
 
 _APP_SNIPPET_LINES = (
     START_MARKER,
-    '_om_script_agy = f\'<script defer src="{base_path}/v1/usage/om-agy-panel.js"></script>\'',
-    'if "</body>" in rewritten and _om_script_agy not in rewritten:',
-    '    rewritten = rewritten.replace("</body>", f"{_om_script_agy}</body>", 1)',
+    '_agypanel_script = f\'<script defer src="{base_path}/v1/usage/agypanel.js"></script>\'',
+    'if "</body>" in rewritten and _agypanel_script not in rewritten:',
+    '    rewritten = rewritten.replace("</body>", f"{_agypanel_script}</body>", 1)',
     END_MARKER,
 )
 
@@ -43,7 +43,7 @@ _LEGACY_BLOCK_RES = tuple(
         + r"[ \t]*(?:\r?\n)?",
         re.MULTILINE | re.DOTALL,
     )
-    for legacy_id in ("agy-quota", "agy-model-switcher", "agy-swarm-panel")
+    for legacy_id in ("agy", "agy-quota", "agy-model-switcher", "agy-swarm-panel")
 )
 
 
@@ -152,7 +152,7 @@ def _remove_block(text: str, path: Path) -> tuple[str, bool]:
 
 
 def install(omnigent_dir: str | Path | None = None) -> dict[str, Any]:
-    """Install the unified ``om-plugin-agy`` hooks into Omnigent."""
+    """Install ``agyPanel`` hooks into Omnigent."""
     base = resolve_omnigent_dir(omnigent_dir)
     usage_path, app_path = _target_files(base)
 
@@ -189,7 +189,7 @@ def install(omnigent_dir: str | Path | None = None) -> dict[str, Any]:
 
 
 def uninstall(omnigent_dir: str | Path | None = None) -> dict[str, Any]:
-    """Remove only the ``om-plugin-agy`` hooks from Omnigent."""
+    """Remove only ``agyPanel`` hooks from Omnigent."""
     base = resolve_omnigent_dir(omnigent_dir)
     usage_path, app_path = _target_files(base)
 
@@ -214,7 +214,7 @@ def uninstall(omnigent_dir: str | Path | None = None) -> dict[str, Any]:
 
 
 def status(omnigent_dir: str | Path | None = None) -> dict[str, Any]:
-    """Report installation status of ``om-plugin-agy`` in Omnigent."""
+    """Report installation status of ``agyPanel`` in Omnigent."""
     base = resolve_omnigent_dir(omnigent_dir)
     usage_path, app_path = _target_files(base)
 
