@@ -7,7 +7,7 @@ from .routes import register_routes
 from .service import AgyQuotaService, parse_agy_quota_output, resolve_agy_bin
 from .widget import QUOTA_WIDGET_JS, get_widget_js
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "AgyQuotaService",

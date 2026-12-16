@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import os
@@ -10,6 +11,31 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+# --- UI language (follows the browser/OS language via Accept-Language) ---
+_UI_LANG_ZH: contextvars.ContextVar[bool] = contextvars.ContextVar("om_agy_ui_lang_zh", default=False)
+
+
+def _accept_language_is_zh(header: str | None) -> bool:
+    """Return True when the primary Accept-Language tag is Chinese (``zh*``)."""
+    if not header:
+        return False
+    first = header.split(",", 1)[0].split(";", 1)[0].strip().lower()
+    return first.startswith("zh")
+
+
+def _set_ui_lang(request: Any) -> None:
+    """Bind the request's preferred UI language for ``_tr`` in this context."""
+    try:
+        header = request.headers.get("accept-language")
+    except Exception:
+        header = None
+    _UI_LANG_ZH.set(_accept_language_is_zh(header))
+
+
+def _tr(zh: str, en: str) -> str:
+    """Pick the Chinese or English message for the current request (English by default)."""
+    return zh if _UI_LANG_ZH.get() else en
 
 _MAX_TREE_DEPTH = 4
 _MAX_TREE_CHILDREN = 100
@@ -200,7 +226,7 @@ def parse_transcript_member_state(
     if not records:
         return {
             "status": "waiting",
-            "activity": f"等待唤醒 ({wake_mode})" if wake_mode else "等待中",
+            "activity": _tr(f"等待唤醒 ({wake_mode})", f"Waiting to wake ({wake_mode})") if wake_mode else _tr("等待中", "Waiting"),
             "model": None,
             "step_count": 0,
             "updated_at": None,
@@ -237,10 +263,10 @@ def parse_transcript_member_state(
         if isinstance(calls, list) and calls and isinstance(calls[-1], dict):
             activity = _format_tool_call_activity(calls[-1])
         else:
-            activity = "思考/执行中…"
+            activity = _tr("思考/执行中…", "Thinking/working…")
     elif newest_type == "USER_INPUT":
         status = "working"
-        activity = "处理新消息…"
+        activity = _tr("处理新消息…", "Processing new messages…")
     elif last_planner_idx >= 0:
         planner = records[last_planner_idx]
         calls = planner.get("tool_calls")
@@ -253,7 +279,7 @@ def parse_transcript_member_state(
                 str(s.get("status") or "").upper() == "DONE" for s in after_steps
             ):
                 status = "waiting"
-                activity = "等待消息板通知 (swarm_wait)"
+                activity = _tr("等待消息板通知 (swarm_wait)", "Waiting for board notification (swarm_wait)")
             elif len(after_steps) < len(calls) or any(
                 str(s.get("status") or "").upper() == "RUNNING" for s in after_steps
             ):

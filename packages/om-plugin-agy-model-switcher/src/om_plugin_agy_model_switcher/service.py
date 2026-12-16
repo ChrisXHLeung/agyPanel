@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import os
 import re
 import shutil
@@ -12,6 +13,31 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+# --- UI language (follows the browser/OS language via Accept-Language) ---
+_UI_LANG_ZH: contextvars.ContextVar[bool] = contextvars.ContextVar("om_agy_ui_lang_zh", default=False)
+
+
+def _accept_language_is_zh(header: str | None) -> bool:
+    """Return True when the primary Accept-Language tag is Chinese (``zh*``)."""
+    if not header:
+        return False
+    first = header.split(",", 1)[0].split(";", 1)[0].strip().lower()
+    return first.startswith("zh")
+
+
+def _set_ui_lang(request: Any) -> None:
+    """Bind the request's preferred UI language for ``_tr`` in this context."""
+    try:
+        header = request.headers.get("accept-language")
+    except Exception:
+        header = None
+    _UI_LANG_ZH.set(_accept_language_is_zh(header))
+
+
+def _tr(zh: str, en: str) -> str:
+    """Pick the Chinese or English message for the current request (English by default)."""
+    return zh if _UI_LANG_ZH.get() else en
 
 _DEFAULT_MODELS_CACHE_TTL_SECONDS = 600.0
 _DEFAULT_TIMEOUT_SECONDS = 20
@@ -464,15 +490,15 @@ def inject_agy_model_command(
 
     info = read_tmux_info(bridge_dir)
     if info is None:
-        raise RuntimeError("当前会话未启动终端（tmux 信息不存在）")
+        raise RuntimeError(_tr("当前会话未启动终端（tmux 信息不存在）", "This session has no terminal running (tmux info missing)"))
     socket_path = info["socket_path"]
     tmux_target = info["tmux_target"]
     if not _session_alive(socket_path, tmux_target):
-        raise RuntimeError("Antigravity 终端已退出，请先唤醒或重启会话")
+        raise RuntimeError(_tr("Antigravity 终端已退出，请先唤醒或重启会话", "The Antigravity terminal has exited; wake or restart the session first"))
 
     pane_before = _capture_pane(socket_path, tmux_target)
     if _is_pane_busy(pane_before):
-        raise AgySessionBusyError("当前会话正在生成回复或有交互弹窗，请等待完成后再切换模型")
+        raise AgySessionBusyError(_tr("当前会话正在生成回复或有交互弹窗，请等待完成后再切换模型", "The session is generating a reply or showing an interactive prompt; wait for it to finish before switching models"))
 
     _run_tmux(socket_path, "send-keys", "-t", tmux_target, "C-a")
     _run_tmux(socket_path, "send-keys", "-t", tmux_target, "C-k")
@@ -515,7 +541,7 @@ def inject_agy_model_command(
 
     if not draft_seen:
         raise RuntimeError(
-            "模型切换命令未能渲染到终端输入框; "
+            _tr("模型切换命令未能渲染到终端输入框; ", "The model switch command did not appear in the terminal input; ") +
             f"pane_tail:\n{_format_pane_debug_tail(last_pane)}"
         )
 
@@ -531,7 +557,7 @@ def inject_agy_model_command(
         verify_deadline = time.monotonic() + 2.0
         while time.monotonic() < verify_deadline:
             if not _session_alive(socket_path, tmux_target):
-                raise RuntimeError("Antigravity 终端在切换模型时退出")
+                raise RuntimeError(_tr("Antigravity 终端在切换模型时退出", "The Antigravity terminal exited while switching models"))
             pane = _capture_pane(socket_path, tmux_target)
             last_pane = pane or last_pane
             if pane.count("Model set to") > prior_model_set_count:
@@ -543,6 +569,6 @@ def inject_agy_model_command(
             time.sleep(0.08)
 
     raise RuntimeError(
-        "终端未能确认执行 /model 命令; "
+        _tr("终端未能确认执行 /model 命令; ", "The terminal did not confirm the /model command; ") +
         f"pane_tail:\n{_format_pane_debug_tail(last_pane)}"
     )

@@ -17,6 +17,8 @@ from .service import (
     AgySessionBusyError,
     _is_antigravity_conversation,
     _match_model_entry,
+    _set_ui_lang,
+    _tr,
     _user_can_access_conversation,
 )
 from .widget import MODEL_SWITCHER_WIDGET_BYTES, MODEL_SWITCHER_WIDGET_ETAG
@@ -24,6 +26,7 @@ from .widget import MODEL_SWITCHER_WIDGET_BYTES, MODEL_SWITCHER_WIDGET_ETAG
 
 def _require_user(request: Request, auth_provider: Any) -> str | None:
     """Delegate auth enforcement to omnigent when available, else fail closed."""
+    _set_ui_lang(request)
     try:
         from omnigent.server.routes._auth_helpers import require_user as _omnigent_require_user
 
@@ -171,20 +174,20 @@ def register_routes(
         if not isinstance(body, dict) or not isinstance(body.get("model"), str):
             return JSONResponse(
                 status_code=400,
-                content={"ok": False, "error": "请求体必须包含有效的 model 字符串"},
+                content={"ok": False, "error": _tr("请求体必须包含有效的 model 字符串", "Request body must include a valid model string")},
             )
         model_id = body["model"].strip()
         if not _MODEL_ID_RE.fullmatch(model_id):
             return JSONResponse(
                 status_code=400,
-                content={"ok": False, "error": f"非法的模型 ID 格式: {model_id!r}"},
+                content={"ok": False, "error": _tr(f"非法的模型 ID 格式: {model_id!r}", f"Invalid model ID format: {model_id!r}")},
             )
 
         conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
         if conv is None:
             return JSONResponse(
                 status_code=404,
-                content={"ok": False, "error": "会话不存在"},
+                content={"ok": False, "error": _tr("会话不存在", "Session not found")},
             )
         allowed = await asyncio.to_thread(
             _user_can_access_conversation, conversation_store, conv, user_id
@@ -192,12 +195,12 @@ def register_routes(
         if not allowed:
             return JSONResponse(
                 status_code=403,
-                content={"ok": False, "error": "无权操作该会话"},
+                content={"ok": False, "error": _tr("无权操作该会话", "You are not allowed to modify this session")},
             )
         if not _is_antigravity_conversation(conv):
             return JSONResponse(
                 status_code=400,
-                content={"ok": False, "error": "当前会话不是 Antigravity 会话"},
+                content={"ok": False, "error": _tr("当前会话不是 Antigravity 会话", "This session is not an Antigravity session")},
             )
 
         catalog = await catalog_service.get_models()
@@ -206,7 +209,7 @@ def register_routes(
         if matched is None:
             return JSONResponse(
                 status_code=400,
-                content={"ok": False, "error": f"未知的模型 ID: {model_id}"},
+                content={"ok": False, "error": _tr(f"未知的模型 ID: {model_id}", f"Unknown model ID: {model_id}")},
             )
         canonical_id = matched["id"]
         display_name = matched["display_name"]
@@ -219,7 +222,7 @@ def register_routes(
                         status_code=409,
                         content={
                             "ok": False,
-                            "error": "当前会话正在生成回复，请等待本轮完成后再切换模型",
+                            "error": _tr("当前会话正在生成回复，请等待本轮完成后再切换模型", "The session is generating a reply; wait for this turn to finish before switching models"),
                         },
                     )
                 try:
@@ -256,7 +259,7 @@ def register_routes(
                         "mode": "live",
                         "model_id": canonical_id,
                         "display_name": display_name,
-                        "detail": f"已切换到 {display_name}",
+                        "detail": _tr(f"已切换到 {display_name}", f"Switched to {display_name}"),
                     },
                     headers={"Cache-Control": "no-store"},
                 )
@@ -272,7 +275,7 @@ def register_routes(
                     "mode": "saved_for_next_launch",
                     "model_id": canonical_id,
                     "display_name": display_name,
-                    "detail": f"会话当前休眠，已保存 {display_name}，下次唤醒生效",
+                    "detail": _tr(f"会话当前休眠，已保存 {display_name}，下次唤醒生效", f"Session is asleep; saved {display_name}, takes effect on next wake"),
                 },
                 headers={"Cache-Control": "no-store"},
             )

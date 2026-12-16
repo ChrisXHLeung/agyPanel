@@ -24,5 +24,9 @@ om-plugin-agy-quota install --omnigent-dir /path/to/omnigent
 ## Development & Tests
 
 ```bash
-/home/chris/.local/share/uv/tools/omnigent/bin/python -m unittest discover -s tests -v
+PYTHONPATH=src /path/to/omnigent/bin/python -m unittest discover -s tests -v
 ```
+
+## Interface Language
+
+The widget follows the browser / OS language: Chinese when `navigator.languages[0]` starts with `zh`, English otherwise. API messages follow the `Accept-Language` header the same way and default to English.

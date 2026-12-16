@@ -5,6 +5,17 @@ from __future__ import annotations
 import hashlib
 
 SWARM_WIDGET_JS = r"""(() => {
+  const OM_LANG_ZH = (() => {
+    try {
+      const langs = navigator.languages && navigator.languages.length
+        ? navigator.languages
+        : [navigator.language || ""];
+      return String(langs[0] || "").toLowerCase().startsWith("zh");
+    } catch {
+      return false;
+    }
+  })();
+  const omT = (zh, en) => (OM_LANG_ZH ? zh : en);
   if (window.__OM_PLUGIN_AGY_SWARM_PANEL__) return;
   window.__OM_PLUGIN_AGY_SWARM_PANEL__ = true;
 
@@ -333,7 +344,7 @@ SWARM_WIDGET_JS = r"""(() => {
   swarmPill.type = "button";
   swarmPill.className = "pill";
   swarmPill.setAttribute("aria-expanded", "false");
-  swarmPill.setAttribute("aria-label", "Swarm 子代理分工面板");
+  swarmPill.setAttribute("aria-label", omT("Swarm 子代理分工面板", "Swarm subagent panel"));
 
   const swarmDot = document.createElement("span");
   swarmDot.className = "dot";
@@ -717,7 +728,7 @@ SWARM_WIDGET_JS = r"""(() => {
 
   const drawer = document.createElement("aside");
   drawer.className = "drawer";
-  drawer.setAttribute("aria-label", "Swarm 子代理分工面板");
+  drawer.setAttribute("aria-label", omT("Swarm 子代理分工面板", "Swarm subagent panel"));
   overlayShadow.append(overlayStyle, drawer);
 
   let dockController = null;
@@ -736,15 +747,15 @@ SWARM_WIDGET_JS = r"""(() => {
   }
 
   function formatRelativeUpdate(iso) {
-    if (!iso) return "尚未获取";
+    if (!iso) return omT("尚未获取", "Not fetched yet");
     const ms = Date.parse(iso);
-    if (Number.isNaN(ms)) return "未知";
+    if (Number.isNaN(ms)) return omT("未知", "Unknown");
     const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-    if (diffSec < 45) return "刚刚更新";
+    if (diffSec < 45) return omT("刚刚更新", "Updated just now");
     const mins = Math.floor(diffSec / 60);
-    if (mins < 60) return `${mins} 分钟前更新`;
+    if (mins < 60) return omT(`${mins} 分钟前更新`, `Updated ${mins} min ago`);
     const hours = Math.floor(mins / 60);
-    return `${hours} 小时前更新`;
+    return omT(`${hours} 小时前更新`, `Updated ${hours} h ago`);
   }
 
   function formatEpochRelative(ts) {
@@ -752,24 +763,24 @@ SWARM_WIDGET_JS = r"""(() => {
     const ms = typeof ts === "number" ? (ts < 1e12 ? ts * 1000 : ts) : Date.parse(String(ts));
     if (Number.isNaN(ms)) return "";
     const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-    if (diffSec < 60) return "刚刚";
+    if (diffSec < 60) return omT("刚刚", "just now");
     const mins = Math.floor(diffSec / 60);
-    if (mins < 60) return `${mins}m 前`;
+    if (mins < 60) return omT(`${mins}m 前`, `${mins}m ago`);
     const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours}h 前`;
+    if (hours < 24) return omT(`${hours}h 前`, `${hours}h ago`);
     const days = Math.floor(hours / 24);
-    return `${days}d 前`;
+    return omT(`${days}d 前`, `${days}d ago`);
   }
 
   function statusBadgeLabel(st) {
     switch (st) {
-      case "working": return "运行中";
-      case "blocked": return "待确认/阻塞";
-      case "waiting": return "等待中";
-      case "failed": return "失败";
-      case "killed": return "已终止";
-      case "done": return "已完成";
-      default: return st || "未知";
+      case "working": return omT("运行中", "Running");
+      case "blocked": return omT("待确认/阻塞", "Awaiting input/blocked");
+      case "waiting": return omT("等待中", "Waiting");
+      case "failed": return omT("失败", "Failed");
+      case "killed": return omT("已终止", "Terminated");
+      case "done": return omT("已完成", "Done");
+      default: return st || omT("未知", "Unknown");
     }
   }
 
@@ -828,17 +839,17 @@ SWARM_WIDGET_JS = r"""(() => {
       swarmPillCount.textContent = String(activeCnt);
       swarmPillCount.className = "swarm-count live";
       swarmPillCount.style.display = "inline-flex";
-      swarmPill.title = `${activeCnt} 个子代理正在运行`;
+      swarmPill.title = omT(`${activeCnt} 个子代理正在运行`, `${activeCnt} subagent(s) running`);
     } else if (totalCnt > 0) {
       swarmDot.className = "dot";
       swarmPillCount.textContent = String(totalCnt);
       swarmPillCount.className = "swarm-count";
       swarmPillCount.style.display = "inline-flex";
-      swarmPill.title = `共 ${totalCnt} 个子代理/分工记录`;
+      swarmPill.title = omT(`共 ${totalCnt} 个子代理/分工记录`, `${totalCnt} subagent/assignment record(s)`);
     } else {
       swarmDot.className = "dot";
       swarmPillCount.style.display = "none";
-      swarmPill.title = "打开 Swarm 子代理分工面板";
+      swarmPill.title = omT("打开 Swarm 子代理分工面板", "Open Swarm subagent panel");
     }
 
     if (dockController) {
@@ -862,7 +873,7 @@ SWARM_WIDGET_JS = r"""(() => {
     if (m.unread > 0) {
       const u = document.createElement("span");
       u.className = "st-badge blocked";
-      u.textContent = `未读 ${m.unread}`;
+      u.textContent = omT(`未读 ${m.unread}`, `${m.unread} unread`);
       badges.append(u);
     }
     badges.append(statusBadgeEl(m.status));
@@ -872,7 +883,7 @@ SWARM_WIDGET_JS = r"""(() => {
     if (m.task) {
       const taskEl = document.createElement("div");
       taskEl.className = "sub-task";
-      taskEl.textContent = `职责：${m.task}`;
+      taskEl.textContent = omT(`职责：${m.task}`, `Task: ${m.task}`);
       cardEl.append(taskEl);
     }
     if (m.activity) {
@@ -886,10 +897,10 @@ SWARM_WIDGET_JS = r"""(() => {
     meta.className = "sub-meta";
     const leftParts = [];
     if (m.model) leftParts.push(m.model);
-    if (m.step_count > 0) leftParts.push(`${m.step_count} 步`);
+    if (m.step_count > 0) leftParts.push(omT(`${m.step_count} 步`, `${m.step_count} steps`));
     if (m.updated_at) leftParts.push(formatEpochRelative(m.updated_at));
     const leftSpan = document.createElement("span");
-    leftSpan.textContent = leftParts.join(" · ") || (m.wake_mode ? `唤醒: ${m.wake_mode}` : "");
+    leftSpan.textContent = leftParts.join(" · ") || (m.wake_mode ? omT(`唤醒: ${m.wake_mode}`, `Wake: ${m.wake_mode}`) : "");
     meta.append(leftSpan);
     cardEl.append(meta);
     return cardEl;
@@ -937,7 +948,7 @@ SWARM_WIDGET_JS = r"""(() => {
     if (sub.blocked_on) {
       const blkEl = document.createElement("div");
       blkEl.className = "sub-err";
-      blkEl.textContent = `阻塞原因：${sub.blocked_on}`;
+      blkEl.textContent = omT(`阻塞原因：${sub.blocked_on}`, `Blocked on: ${sub.blocked_on}`);
       cardEl.append(blkEl);
     }
 
@@ -955,7 +966,7 @@ SWARM_WIDGET_JS = r"""(() => {
     const link = document.createElement("a");
     link.className = "sub-link";
     link.href = `${BASE_PATH}/c/${encodeURIComponent(sub.id)}`;
-    link.textContent = "查看会话 →";
+    link.textContent = omT("查看会话 →", "View session →");
 
     meta.append(leftSpan, link);
     cardEl.append(meta);
@@ -970,7 +981,7 @@ SWARM_WIDGET_JS = r"""(() => {
       const backBtn = document.createElement("button");
       backBtn.type = "button";
       backBtn.className = "btn";
-      backBtn.textContent = "← 返回全局";
+      backBtn.textContent = omT("← 返回全局", "← Back to global");
       backBtn.addEventListener("click", () => {
         swarmInspectSessionId = null;
         fetchSwarm(true);
@@ -978,7 +989,7 @@ SWARM_WIDGET_JS = r"""(() => {
       const openLink = document.createElement("a");
       openLink.className = "sub-link";
       openLink.href = `${BASE_PATH}/c/${encodeURIComponent(d?.root_session_id || inspectId)}`;
-      openLink.textContent = "打开会话 →";
+      openLink.textContent = omT("打开会话 →", "Open session →");
       navRow.append(backBtn, openLink);
       body.append(navRow);
     }
@@ -987,8 +998,8 @@ SWARM_WIDGET_JS = r"""(() => {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = currentSessionId || inspectId
-        ? "该会话暂无 Swarm 或子代理分工记录"
-        : "当前不在会话页，可切换至全局近期查看";
+        ? omT("该会话暂无 Swarm 或子代理分工记录", "No Swarm or subagent records for this session")
+        : omT("当前不在会话页，可切换至全局近期查看", "Not on a session page; switch to Global recent to browse");
       body.append(empty);
 
       if (!inspectId && swarmScope === "session") {
@@ -996,7 +1007,7 @@ SWARM_WIDGET_JS = r"""(() => {
         goGlobal.type = "button";
         goGlobal.className = "btn";
         goGlobal.style.alignSelf = "center";
-        goGlobal.textContent = "查看全局近期子代理";
+        goGlobal.textContent = omT("查看全局近期子代理", "View recent subagents globally");
         goGlobal.addEventListener("click", () => {
           swarmScope = "global";
           swarmInspectSessionId = null;
@@ -1020,10 +1031,10 @@ SWARM_WIDGET_JS = r"""(() => {
     const statsBar = document.createElement("div");
     statsBar.className = "stats-bar";
     for (const [val, lbl] of [
-      [workingCnt, "运行中"],
-      [waitBlkCnt, "等待/阻塞"],
-      [doneCnt, "已完成"],
-      [failedCnt, "异常"],
+      [workingCnt, omT("运行中", "Running")],
+      [waitBlkCnt, omT("等待/阻塞", "Waiting/blocked")],
+      [doneCnt, omT("已完成", "Done")],
+      [failedCnt, omT("异常", "Errors")],
     ]) {
       const box = document.createElement("div");
       box.className = "stat-box";
@@ -1045,8 +1056,8 @@ SWARM_WIDGET_JS = r"""(() => {
       const subSeg = document.createElement("div");
       subSeg.className = "seg";
       for (const [key, label] of [
-        ["overview", "分工总览"],
-        ["board", `留言板 (${ns.board_total || 0})`],
+        ["overview", omT("分工总览", "Overview")],
+        ["board", omT(`留言板 (${ns.board_total || 0})`, `Board (${ns.board_total || 0})`)],
       ]) {
         const b = document.createElement("button");
         b.type = "button";
@@ -1062,14 +1073,14 @@ SWARM_WIDGET_JS = r"""(() => {
     } else {
       const lbl = document.createElement("span");
       lbl.className = "subtitle";
-      lbl.textContent = `共 ${tc.total || 0} 个子代理`;
+      lbl.textContent = omT(`共 ${tc.total || 0} 个子代理`, `${tc.total || 0} subagent(s) total`);
       toolbar.append(lbl);
     }
 
     const filterBtn = document.createElement("button");
     filterBtn.type = "button";
     filterBtn.className = "btn";
-    filterBtn.textContent = swarmActiveOnly ? "显示全部" : "仅看活跃";
+    filterBtn.textContent = swarmActiveOnly ? omT("显示全部", "Show all") : omT("仅看活跃", "Active only");
     filterBtn.addEventListener("click", () => {
       swarmActiveOnly = !swarmActiveOnly;
       renderDrawer();
@@ -1082,7 +1093,7 @@ SWARM_WIDGET_JS = r"""(() => {
       if (posts.length === 0) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = "留言板暂无消息";
+        empty.textContent = omT("留言板暂无消息", "No messages on the board yet");
         body.append(empty);
       } else {
         for (const p of posts) {
@@ -1114,7 +1125,7 @@ SWARM_WIDGET_JS = r"""(() => {
         goalBox.className = "sub-card";
         const gt = document.createElement("div");
         gt.className = "sub-role";
-        gt.textContent = `Swarm 目标：${ns.goal.title || ns.title}`;
+        gt.textContent = omT(`Swarm 目标：${ns.goal.title || ns.title}`, `Swarm goal: ${ns.goal.title || ns.title}`);
         goalBox.append(gt);
         if (ns.goal.line) {
           const gl = document.createElement("div");
@@ -1168,7 +1179,7 @@ SWARM_WIDGET_JS = r"""(() => {
         rTop.className = "sub-top";
         const rTitle = document.createElement("span");
         rTitle.className = "sub-role";
-        rTitle.textContent = `主代理：${tree.root.title}`;
+        rTitle.textContent = omT(`主代理：${tree.root.title}`, `Main agent: ${tree.root.title}`);
         rTitle.title = tree.root.title;
         const rBadge = document.createElement("span");
         rBadge.className = "st-badge";
@@ -1186,7 +1197,7 @@ SWARM_WIDGET_JS = r"""(() => {
       if (subs.length === 0) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = "当前没有活跃中的子代理";
+        empty.textContent = omT("当前没有活跃中的子代理", "No active subagents");
         body.append(empty);
       } else {
         for (const sub of subs) {
@@ -1201,7 +1212,7 @@ SWARM_WIDGET_JS = r"""(() => {
     if (sessions.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = swarmLoading ? "正在加载全局子代理记录…" : "近期暂无包含 Swarm 或子代理的会话";
+      empty.textContent = swarmLoading ? omT("正在加载全局子代理记录…", "Loading global subagent records…") : omT("近期暂无包含 Swarm 或子代理的会话", "No recent sessions with Swarm or subagents");
       body.append(empty);
       return;
     }
@@ -1231,7 +1242,7 @@ SWARM_WIDGET_JS = r"""(() => {
 
       const cntBadge = document.createElement("span");
       cntBadge.className = `st-badge ${s.active_count > 0 ? "working" : ""}`.trim();
-      cntBadge.textContent = s.active_count > 0 ? `${s.active_count}/${s.total_count} 活跃` : `共 ${s.total_count}`;
+      cntBadge.textContent = s.active_count > 0 ? omT(`${s.active_count}/${s.total_count} 活跃`, `${s.active_count}/${s.total_count} active`) : omT(`共 ${s.total_count}`, `${s.total_count} total`);
       badges.append(cntBadge);
 
       top.append(title, badges);
@@ -1252,10 +1263,10 @@ SWARM_WIDGET_JS = r"""(() => {
       const meta = document.createElement("div");
       meta.className = "sub-meta";
       const timeEl = document.createElement("span");
-      timeEl.textContent = `更新于 ${formatEpochRelative(s.updated_at)}`;
+      timeEl.textContent = omT(`更新于 ${formatEpochRelative(s.updated_at)}`, `Updated ${formatEpochRelative(s.updated_at)}`);
       const inspectHint = document.createElement("span");
       inspectHint.className = "sub-link";
-      inspectHint.textContent = "展开分工 →";
+      inspectHint.textContent = omT("展开分工 →", "Expand →");
       meta.append(timeEl, inspectHint);
       cardEl.append(meta);
 
@@ -1283,11 +1294,11 @@ SWARM_WIDGET_JS = r"""(() => {
     titleCol.className = "title-col";
     const title = document.createElement("div");
     title.className = "title";
-    title.textContent = "Swarm · 子代理分工";
+    title.textContent = omT("Swarm · 子代理分工", "Swarm · Subagents");
     const sub = document.createElement("div");
     sub.className = "subtitle";
     sub.textContent = swarmLoading
-      ? "正在同步…"
+      ? omT("正在同步…", "Syncing…")
       : formatRelativeUpdate(swarmData?.fetched_at);
     titleCol.append(title, sub);
 
@@ -1297,7 +1308,7 @@ SWARM_WIDGET_JS = r"""(() => {
     const autoBtn = document.createElement("button");
     autoBtn.type = "button";
     autoBtn.className = "btn";
-    autoBtn.textContent = swarmAutoRefresh ? "自动 5s: 开" : "自动 5s: 关";
+    autoBtn.textContent = swarmAutoRefresh ? omT("自动 5s: 开", "Auto 5s: on") : omT("自动 5s: 关", "Auto 5s: off");
     autoBtn.addEventListener("click", () => {
       swarmAutoRefresh = !swarmAutoRefresh;
       renderDrawer();
@@ -1307,13 +1318,13 @@ SWARM_WIDGET_JS = r"""(() => {
     refBtn.type = "button";
     refBtn.className = "btn";
     refBtn.disabled = swarmLoading;
-    refBtn.textContent = swarmLoading ? "↻" : "刷新";
+    refBtn.textContent = swarmLoading ? "↻" : omT("刷新", "Refresh");
     refBtn.addEventListener("click", () => fetchSwarm(true));
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn btn-icon";
-    closeBtn.setAttribute("aria-label", "关闭 Swarm 面板");
+    closeBtn.setAttribute("aria-label", omT("关闭 Swarm 面板", "Close Swarm panel"));
     closeBtn.textContent = "×";
     closeBtn.addEventListener("click", () => setSwarmOpen(false));
 
@@ -1325,8 +1336,8 @@ SWARM_WIDGET_JS = r"""(() => {
     const scopeSeg = document.createElement("div");
     scopeSeg.className = "seg";
     for (const [key, label] of [
-      ["session", "当前会话"],
-      ["global", "全局近期"],
+      ["session", omT("当前会话", "This session")],
+      ["global", omT("全局近期", "Global recent")],
     ]) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -1351,7 +1362,7 @@ SWARM_WIDGET_JS = r"""(() => {
     if (swarmData?.error) {
       const banner = document.createElement("div");
       banner.className = "banner err";
-      banner.textContent = `获取分工状态失败：${swarmData.error}`;
+      banner.textContent = omT(`获取分工状态失败：${swarmData.error}`, `Failed to fetch subagent status: ${swarmData.error}`);
       body.append(banner);
     }
 
@@ -1368,13 +1379,13 @@ SWARM_WIDGET_JS = r"""(() => {
     const foot = document.createElement("div");
     foot.className = "drawer-foot";
     const hint = document.createElement("span");
-    hint.textContent = "展开时每 5 秒自动同步 · 可拖动浮标";
+    hint.textContent = omT("展开时每 5 秒自动同步 · 可拖动浮标", "Syncs every 5 s while open · drag the badge to move");
     foot.append(hint);
     if (dockController && dockController.hasCustomPos()) {
       const resetBtn = document.createElement("button");
       resetBtn.type = "button";
       resetBtn.className = "link-btn";
-      resetBtn.textContent = "重置位置";
+      resetBtn.textContent = omT("重置位置", "Reset position");
       resetBtn.addEventListener("click", () => {
         dockController.resetPosition();
         renderDrawer();
@@ -1428,7 +1439,7 @@ SWARM_WIDGET_JS = r"""(() => {
       if (!swarmData) {
         swarmData = {
           ok: false,
-          error: err instanceof Error ? err.message : "网络请求失败",
+          error: err instanceof Error ? err.message : omT("网络请求失败", "Network request failed"),
         };
       }
     } finally {

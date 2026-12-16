@@ -1,82 +1,92 @@
-# omPlugin — Omnigent Antigravity (AGY) 独立插件集合
+# omPlugin — Standalone Antigravity (AGY) Plugins for Omnigent
 
-面向 [Omnigent](https://github.com/ChrisXHLeung/omPlugin) 的三个独立可组合（Composable）PEP-517 插件，基于共享悬浮 Dock（`#omnigent-omplugin-dock`）与 Shadow DOM 隔离挂载，支持各自独立安装、状态检查与无痕卸载，互不干扰。
+Three independent, composable PEP-517 plugins for [Omnigent](https://github.com/ChrisXHLeung/omPlugin). They share a floating dock (`#omnigent-omplugin-dock`) and mount in isolated Shadow DOM, so each one can be installed, checked and cleanly uninstalled on its own without affecting the others.
 
 ---
 
-## 插件总览
+## Plugins
 
-| 插件包名 | 版本 | 核心功能 | API 路由 / 前端模块 | CLI 命令 |
+| Package | Version | What it does | API routes / frontend module | CLI command |
 | --- | --- | --- | --- | --- |
-| `om-plugin-agy-quota` | `0.1.0` | 查询 Antigravity CLI 5 小时与每周额度（支持 singleflight + TTL 缓存），提供共享 Dock 悬浮胶囊与额度详情弹出卡片 | `GET /v1/usage/quota`<br>`GET /v1/usage/om-agy-quota.js` | `om-plugin-agy-quota` |
-| `om-plugin-agy-model-switcher` | `0.1.0` | 检查当前 Antigravity 原生会话状态与活跃模型，支持通过 `tmux` 在线实时切换模型或写入离线 `model_override` | `GET /v1/usage/agy-models`<br>`GET /v1/usage/agy-session/{session_id}`<br>`POST /v1/usage/agy-session/{session_id}/model`<br>`GET /v1/usage/om-agy-model-switcher.js` | `om-plugin-agy-model-switcher` |
-| `om-plugin-agy-swarm-panel` | `0.1.0` | 只读检查 Antigravity 原生 `/swarm` 协同状态（`plan.json`、`members.json`、`board.jsonl`、成员 transcript）与 Subagent 任务树，提供 420px 右侧抽屉面板 | `GET /v1/usage/swarm`<br>`GET /v1/usage/om-agy-swarm-panel.js` | `om-plugin-agy-swarm-panel` |
+| `om-plugin-agy-quota` | `0.1.1` | Shows the Antigravity CLI 5-hour and weekly quota (singleflight + TTL cache) as a dock pill with a detailed quota popover | `GET /v1/usage/quota`<br>`GET /v1/usage/om-agy-quota.js` | `om-plugin-agy-quota` |
+| `om-plugin-agy-model-switcher` | `0.1.1` | Inspects the current Antigravity native session and its active model; switches the model live through `tmux`, or saves `model_override` for the next launch when the session is asleep | `GET /v1/usage/agy-models`<br>`GET /v1/usage/agy-session/{session_id}`<br>`POST /v1/usage/agy-session/{session_id}/model`<br>`GET /v1/usage/om-agy-model-switcher.js` | `om-plugin-agy-model-switcher` |
+| `om-plugin-agy-swarm-panel` | `0.1.1` | Read-only view of Antigravity native `/swarm` coordination (`plan.json`, `members.json`, `board.jsonl`, member transcripts) and the subagent tree, in a 420px right-side drawer | `GET /v1/usage/swarm`<br>`GET /v1/usage/om-agy-swarm-panel.js` | `om-plugin-agy-swarm-panel` |
 
-> 环境要求：Python `>= 3.12`，依赖 `fastapi >= 0.110`（复用 Omnigent 运行时环境即可）。
+> Requirements: Python `>= 3.12` and `fastapi >= 0.110` (the Omnigent runtime environment already provides both).
+
+## Interface language
+
+The UI follows the language of the user's browser / operating system:
+
+- If the browser's preferred language (`navigator.languages[0]`) is Chinese (`zh`, `zh-CN`, `zh-TW`, …), the widgets are shown in **Chinese**.
+- For any other language, the widgets are shown in **English**.
+- Messages returned by the API (errors, switch results, subagent activity) follow the request's `Accept-Language` header the same way, and default to English.
+
+No configuration is needed; change the browser or OS display language and reload the page.
 
 ---
 
-## 安装包直链下载（`dist/`）
+## Direct downloads (`dist/`)
 
-所有构建产物均已提交在仓库 `dist/` 目录，可直接通过 GitHub Raw 链接下载或供 `pip` / `uv` 远程安装：
+All build artifacts are committed under `dist/` and can be downloaded from GitHub or installed remotely with `pip` / `uv`:
 
-| 插件 | Wheel (`.whl`) 直链 | 源码归档 (`.tar.gz`) 直链 |
+| Plugin | Wheel (`.whl`) | Source archive (`.tar.gz`) |
 | --- | --- | --- |
-| `om-plugin-agy-quota` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.0-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.0.tar.gz |
-| `om-plugin-agy-model-switcher` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.0-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.0.tar.gz |
-| `om-plugin-agy-swarm-panel` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.0-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.0.tar.gz |
+| `om-plugin-agy-quota` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1.tar.gz |
+| `om-plugin-agy-model-switcher` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1.tar.gz |
+| `om-plugin-agy-swarm-panel` | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1-py3-none-any.whl | https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1.tar.gz |
 
 ---
 
-## 一键安装命令
+## Installation
 
-### 1. 确认 Omnigent 的 Python 路径
+### 1. Find Omnigent's Python
 
-如果你使用 `uv tool install omnigent` 安装 Omnigent，插件必须安装到 Omnigent 所属的虚拟环境中（默认通常为 `~/.local/share/uv/tools/omnigent/bin/python`，可通过 `head -n 1 $(which omnigent)` 确认）：
+If Omnigent was installed with `uv tool install omnigent`, the plugins must be installed into Omnigent's own virtual environment (usually `~/.local/share/uv/tools/omnigent/bin/python`; confirm with `head -n 1 $(which omnigent)`):
 
 ```bash
 OMNIGENT_PY="$HOME/.local/share/uv/tools/omnigent/bin/python"
 OMNIGENT_BIN="$HOME/.local/share/uv/tools/omnigent/bin"
 ```
 
-### 2. 方式 A：通过直链 `.whl` 安装（推荐，无需 Git）
+### 2. Option A: install the wheels directly (recommended, no Git needed)
 
-#### 使用 `uv pip install`（需指定 `--python /path/to/omnigent/bin/python`）
+#### With `uv pip install` (pass `--python /path/to/omnigent/bin/python`)
 
 ```bash
-# 一次性安装全部 3 个插件
+# Install all three plugins at once
 uv pip install --python /path/to/omnigent/bin/python \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.0-py3-none-any.whl \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.0-py3-none-any.whl \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.0-py3-none-any.whl
+  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1-py3-none-any.whl \
+  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1-py3-none-any.whl \
+  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1-py3-none-any.whl
 ```
 
-也可以按需单独安装某一个插件：
+Or install only the plugins you need:
 
 ```bash
-# 仅安装 agy-quota
-uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.0-py3-none-any.whl
+# agy-quota only
+uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1-py3-none-any.whl
 
-# 仅安装 agy-model-switcher
-uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.0-py3-none-any.whl
+# agy-model-switcher only
+uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1-py3-none-any.whl
 
-# 仅安装 agy-swarm-panel
-uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.0-py3-none-any.whl
+# agy-swarm-panel only
+uv pip install --python /path/to/omnigent/bin/python https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1-py3-none-any.whl
 ```
 
-#### 使用 `pip install`
+#### With `pip install`
 
 ```bash
-# 若当前已在 Omnigent 虚拟环境中，或显式调用虚拟环境内的 python -m pip
+# Run inside the Omnigent virtual environment, or call its python -m pip explicitly
 /path/to/omnigent/bin/python -m pip install \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.0-py3-none-any.whl \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.0-py3-none-any.whl \
-  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.0-py3-none-any.whl
+  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_quota-0.1.1-py3-none-any.whl \
+  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_model_switcher-0.1.1-py3-none-any.whl \
+  https://github.com/ChrisXHLeung/omPlugin/raw/main/dist/om_plugin_agy_swarm_panel-0.1.1-py3-none-any.whl
 ```
 
-### 3. 方式 B：通过 Git 子目录源码安装
+### 3. Option B: install from Git subdirectories
 
-#### 使用 `uv pip install`
+#### With `uv pip install`
 
 ```bash
 uv pip install --python /path/to/omnigent/bin/python \
@@ -85,7 +95,7 @@ uv pip install --python /path/to/omnigent/bin/python \
   "git+https://github.com/ChrisXHLeung/omPlugin.git#subdirectory=packages/om-plugin-agy-swarm-panel"
 ```
 
-#### 使用 `pip install`
+#### With `pip install`
 
 ```bash
 /path/to/omnigent/bin/python -m pip install \
@@ -96,13 +106,13 @@ uv pip install --python /path/to/omnigent/bin/python \
 
 ---
 
-## 挂载、状态检查与卸载（CLI 使用说明）
+## Mounting, status and uninstalling (CLI)
 
-安装 Python 包后，需要执行各插件自带的 `install` 命令将其幂等注入到 Omnigent 的 `server/routes/usage.py` 与 `server/app.py`（通过独立标记块管理，支持多插件共存与单独卸载）。
+After installing the Python packages, run each plugin's `install` command. It idempotently hooks the plugin into Omnigent's `server/routes/usage.py` and `server/app.py` using its own marker block, so several plugins can coexist and be removed individually.
 
-> **提示**：对于 `uv tool install omnigent` 环境，CLI 可执行文件位于 `/path/to/omnigent/bin/`（例如 `~/.local/share/uv/tools/omnigent/bin/`），也可以通过 `/path/to/omnigent/bin/python -m <module>.cli` 调用。如自动探测不到 Omnigent 包目录，可附加 `--omnigent-dir /path/to/site-packages/omnigent`。
+> **Tip**: for a `uv tool install omnigent` environment the CLI executables live in `/path/to/omnigent/bin/` (for example `~/.local/share/uv/tools/omnigent/bin/`). You can also call `/path/to/omnigent/bin/python -m <module>.cli`. If the Omnigent package directory is not detected automatically, add `--omnigent-dir /path/to/site-packages/omnigent`.
 
-### 挂载插件（`install`）
+### Mount a plugin (`install`)
 
 ```bash
 /path/to/omnigent/bin/om-plugin-agy-quota install
@@ -110,7 +120,7 @@ uv pip install --python /path/to/omnigent/bin/python \
 /path/to/omnigent/bin/om-plugin-agy-swarm-panel install
 ```
 
-### 查看插件挂载状态（`status`）
+### Check mount status (`status`)
 
 ```bash
 /path/to/omnigent/bin/om-plugin-agy-quota status
@@ -118,7 +128,7 @@ uv pip install --python /path/to/omnigent/bin/python \
 /path/to/omnigent/bin/om-plugin-agy-swarm-panel status
 ```
 
-### 卸载插件注入（`uninstall`）
+### Remove the hooks (`uninstall`)
 
 ```bash
 /path/to/omnigent/bin/om-plugin-agy-quota uninstall
@@ -128,9 +138,9 @@ uv pip install --python /path/to/omnigent/bin/python \
 
 ---
 
-## 重启 Omnigent 服务使更改生效
+## Restart Omnigent to apply changes
 
-完成 `install` 或 `uninstall` 后，请重启用户级 systemd 服务以加载更新后的路由与前端脚本：
+After `install` or `uninstall`, restart the user-level systemd service so the updated routes and frontend scripts are loaded:
 
 ```bash
 systemctl --user restart omnigent.service
@@ -139,16 +149,25 @@ systemctl --user status omnigent.service
 
 ---
 
-## 环境变量说明（可选）
+## Environment variables (optional)
 
-- `OMNIGENT_AGY_BIN`：显式指定 `agy` 可执行文件路径（默认自动查找 `PATH` 与 `~/.local/bin/agy`）
-- `OMNIGENT_QUOTA_CACHE_TTL_SECONDS`：`om-plugin-agy-quota` 额度缓存时间（秒，默认 `120`）
-- `OMNIGENT_MODELS_CACHE_TTL_SECONDS`：`om-plugin-agy-model-switcher` 模型列表缓存时间（秒，默认 `600`）
-- `OMNIGENT_QUOTA_TIMEOUT_SECONDS`：调用 `agy` 子进程的超时时间（秒，默认 `20`）
-- `OMNIGENT_DATA_DIR`：Omnigent 数据目录（`om-plugin-agy-swarm-panel` 默认回退到 `~/.omnigent/antigravity-native`）
+- `OMNIGENT_AGY_BIN`: explicit path to the `agy` executable (defaults to searching `PATH`, then `~/.local/bin/agy`)
+- `OMNIGENT_QUOTA_CACHE_TTL_SECONDS`: quota cache TTL for `om-plugin-agy-quota` (seconds, default `120`)
+- `OMNIGENT_MODELS_CACHE_TTL_SECONDS`: model list cache TTL for `om-plugin-agy-model-switcher` (seconds, default `600`)
+- `OMNIGENT_QUOTA_TIMEOUT_SECONDS`: timeout for `agy` subprocess calls (seconds, default `20`)
+- `OMNIGENT_DATA_DIR`: Omnigent data directory (`om-plugin-agy-swarm-panel` falls back to `~/.omnigent/antigravity-native`)
 
 ---
 
-## 开源协议
+## Development and tests
 
-本项目基于 [MIT License](LICENSE) 开源。
+```bash
+cd packages/<plugin>
+PYTHONPATH=src /path/to/omnigent/bin/python -m unittest discover -s tests -v
+```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

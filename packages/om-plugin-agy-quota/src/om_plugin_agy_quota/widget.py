@@ -5,8 +5,19 @@ from __future__ import annotations
 import hashlib
 
 QUOTA_WIDGET_JS = r"""(() => {
+  const OM_LANG_ZH = (() => {
+    try {
+      const langs = navigator.languages && navigator.languages.length
+        ? navigator.languages
+        : [navigator.language || ""];
+      return String(langs[0] || "").toLowerCase().startsWith("zh");
+    } catch {
+      return false;
+    }
+  })();
+  const omT = (zh, en) => (OM_LANG_ZH ? zh : en);
   if (window.__OM_PLUGIN_AGY_QUOTA__) return;
-  window.__OM_PLUGIN_AGY_QUOTA__ = { version: "0.1.0" };
+  window.__OM_PLUGIN_AGY_QUOTA__ = { version: "0.1.1" };
 
   const BASE_PATH = (typeof window.__OMNIGENT_BASE_PATH__ === "string"
     ? window.__OMNIGENT_BASE_PATH__
@@ -285,13 +296,13 @@ QUOTA_WIDGET_JS = r"""(() => {
   pill.type = "button";
   pill.className = "pill";
   pill.setAttribute("aria-expanded", "false");
-  pill.setAttribute("aria-label", "AGY 剩余配额");
+  pill.setAttribute("aria-label", omT("AGY 剩余配额", "AGY remaining quota"));
 
   const dot = document.createElement("span");
   dot.className = "dot muted";
   const pillText = document.createElement("span");
   pillText.className = "pill-text";
-  pillText.textContent = "配额 …";
+  pillText.textContent = omT("配额 …", "Quota …");
   pill.append(dot, pillText);
   slotShadow.append(slotStyle, pill);
 
@@ -515,7 +526,7 @@ QUOTA_WIDGET_JS = r"""(() => {
   const card = document.createElement("div");
   card.className = "card";
   card.setAttribute("role", "dialog");
-  card.setAttribute("aria-label", "AGY 剩余配额详情");
+  card.setAttribute("aria-label", omT("AGY 剩余配额详情", "AGY remaining quota details"));
   overlayShadow.append(overlayStyle, card);
 
   let dockApi = null;
@@ -566,19 +577,19 @@ QUOTA_WIDGET_JS = r"""(() => {
   }
 
   function formatRelativeUpdate(iso) {
-    if (!iso) return "尚未获取";
+    if (!iso) return omT("尚未获取", "Not fetched yet");
     const ms = Date.parse(iso);
-    if (Number.isNaN(ms)) return "未知";
+    if (Number.isNaN(ms)) return omT("未知", "Unknown");
     const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-    if (diffSec < 45) return "刚刚更新";
+    if (diffSec < 45) return omT("刚刚更新", "Updated just now");
     const mins = Math.floor(diffSec / 60);
-    if (mins < 60) return `${mins} 分钟前更新`;
+    if (mins < 60) return omT(`${mins} 分钟前更新`, `Updated ${mins} min ago`);
     const hours = Math.floor(mins / 60);
-    return `${hours} 小时前更新`;
+    return omT(`${hours} 小时前更新`, `Updated ${hours} h ago`);
   }
 
   function formatReset(iso) {
-    if (!iso) return "未开始计时";
+    if (!iso) return omT("未开始计时", "Not started");
     const targetMs = Date.parse(iso);
     if (Number.isNaN(targetMs)) return iso;
     const diffMs = targetMs - Date.now();
@@ -589,7 +600,7 @@ QUOTA_WIDGET_JS = r"""(() => {
       ? `${pad(dt.getHours())}:${pad(dt.getMinutes())}`
       : `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
     if (diffMs <= 0) {
-      return `即将重置 · ${localTime}`;
+      return omT(`即将重置 · ${localTime}`, `Resets soon · ${localTime}`);
     }
     const totalMins = Math.floor(diffMs / 60000);
     const days = Math.floor(totalMins / (60 * 24));
@@ -597,18 +608,18 @@ QUOTA_WIDGET_JS = r"""(() => {
     const mins = totalMins % 60;
     let rel;
     if (days > 0) {
-      rel = `${days}天${hours}小时后重置`;
+      rel = omT(`${days}天${hours}小时后重置`, `Resets in ${days}d ${hours}h`);
     } else if (hours > 0) {
-      rel = `${hours}小时${mins}分后重置`;
+      rel = omT(`${hours}小时${mins}分后重置`, `Resets in ${hours}h ${mins}m`);
     } else {
-      rel = `${Math.max(1, mins)}分钟后重置`;
+      rel = omT(`${Math.max(1, mins)}分钟后重置`, `Resets in ${Math.max(1, mins)} min`);
     }
     return `${rel} · ${localTime}`;
   }
 
   function buildSummary(pools) {
     if (!Array.isArray(pools) || pools.length === 0) {
-      return { text: "配额不可用", title: "点击查看详情" };
+      return { text: omT("配额不可用", "Quota unavailable"), title: omT("点击查看详情", "Click for details") };
     }
     const gemini = pools.find((p) => p.id === "gemini") || pools[0];
     const claude = pools.find((p) => p.id === "claude_gpt");
@@ -616,7 +627,7 @@ QUOTA_WIDGET_JS = r"""(() => {
     if (gemini) {
       const prefix = gemini.id === "gemini" ? "G" : gemini.short_name;
       const fh = gemini.five_hour ? `5h ${gemini.five_hour.remaining_pct}%` : "";
-      const wk = gemini.weekly ? `周 ${gemini.weekly.remaining_pct}%` : "";
+      const wk = gemini.weekly ? omT(`周 ${gemini.weekly.remaining_pct}%`, `Wk ${gemini.weekly.remaining_pct}%`) : "";
       const joined = [fh, wk].filter(Boolean).join(" · ");
       if (joined) parts.push(`${prefix} ${joined}`);
     }
@@ -625,18 +636,18 @@ QUOTA_WIDGET_JS = r"""(() => {
       const cw = claude.weekly?.remaining_pct;
       const cParts = [];
       if (typeof c5 === "number" && c5 < 100) cParts.push(`5h ${c5}%`);
-      if (typeof cw === "number" && cw < 100) cParts.push(`周 ${cw}%`);
+      if (typeof cw === "number" && cw < 100) cParts.push(omT(`周 ${cw}%`, `Wk ${cw}%`));
       if (cParts.length > 0) {
         parts.push(`C ${cParts.join(" · ")}`);
       }
     }
     const tooltipLines = pools.map((p) => {
       const fh = p.five_hour ? `5h ${p.five_hour.remaining_pct}%` : "5h -";
-      const wk = p.weekly ? `周 ${p.weekly.remaining_pct}%` : "周 -";
+      const wk = p.weekly ? omT(`周 ${p.weekly.remaining_pct}%`, `Wk ${p.weekly.remaining_pct}%`) : omT("周 -", "Wk -");
       return `${p.name}: ${fh} / ${wk}`;
     });
     return {
-      text: parts.join(" · ") || "AGY 配额",
+      text: parts.join(" · ") || omT("AGY 配额", "AGY quota"),
       title: tooltipLines.join("\n"),
     };
   }
@@ -680,8 +691,8 @@ QUOTA_WIDGET_JS = r"""(() => {
 
     if (!data && loading) {
       dot.className = "dot muted";
-      pillText.textContent = "配额 …";
-      pill.title = "正在获取 AGY 配额…";
+      pillText.textContent = omT("配额 …", "Quota …");
+      pill.title = omT("正在获取 AGY 配额…", "Fetching AGY quota…");
     } else if (data && data.ok && Array.isArray(data.pools) && data.pools.length > 0) {
       const sev = worstSeverity(data.pools);
       dot.className = `dot ${sev === "ok" ? "" : sev}`.trim();
@@ -690,8 +701,8 @@ QUOTA_WIDGET_JS = r"""(() => {
       pill.title = summary.title;
     } else {
       dot.className = "dot warn";
-      pillText.textContent = "配额异常";
-      pill.title = data?.error ? `获取失败: ${data.error}` : "点击查看或重试";
+      pillText.textContent = omT("配额异常", "Quota error");
+      pill.title = data?.error ? omT(`获取失败: ${data.error}`, `Fetch failed: ${data.error}`) : omT("点击查看或重试", "Click to view or retry");
     }
 
     if (dockApi) {
@@ -727,7 +738,7 @@ QUOTA_WIDGET_JS = r"""(() => {
 
     const reset = document.createElement("div");
     reset.className = "reset-text";
-    reset.textContent = win ? formatReset(win.reset_at) : "无数据";
+    reset.textContent = win ? formatReset(win.reset_at) : omT("无数据", "No data");
 
     row.append(top, track, reset);
     return row;
@@ -746,11 +757,11 @@ QUOTA_WIDGET_JS = r"""(() => {
     titleCol.className = "title-col";
     const title = document.createElement("div");
     title.className = "title";
-    title.textContent = "AGY 剩余配额";
+    title.textContent = omT("AGY 剩余配额", "AGY remaining quota");
     const subtitle = document.createElement("div");
     subtitle.className = "subtitle";
     subtitle.textContent = loading
-      ? "正在刷新…"
+      ? omT("正在刷新…", "Refreshing…")
       : formatRelativeUpdate(data?.fetched_at);
     titleCol.append(title, subtitle);
 
@@ -765,7 +776,7 @@ QUOTA_WIDGET_JS = r"""(() => {
     iconSpan.textContent = "↻";
     if (loading) iconSpan.className = "spin";
     const textSpan = document.createElement("span");
-    textSpan.textContent = loading ? "刷新中" : "刷新";
+    textSpan.textContent = loading ? omT("刷新中", "Refreshing") : omT("刷新", "Refresh");
     refreshBtn.append(iconSpan, textSpan);
     refreshBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -775,7 +786,7 @@ QUOTA_WIDGET_JS = r"""(() => {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn btn-icon";
-    closeBtn.setAttribute("aria-label", "关闭");
+    closeBtn.setAttribute("aria-label", omT("关闭", "Close"));
     closeBtn.textContent = "×";
     closeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -790,13 +801,13 @@ QUOTA_WIDGET_JS = r"""(() => {
       const banner = document.createElement("div");
       banner.className = data.ok ? "banner" : "banner err";
       banner.textContent = data.ok
-        ? `后台刷新失败，显示缓存数据（${data.error}）`
-        : `获取配额失败：${data.error}`;
+        ? omT(`后台刷新失败，显示缓存数据（${data.error}）`, `Background refresh failed; showing cached data (${data.error})`)
+        : omT(`获取配额失败：${data.error}`, `Failed to fetch quota: ${data.error}`);
       card.append(banner);
     } else if (data?.stale) {
       const banner = document.createElement("div");
       banner.className = "banner";
-      banner.textContent = "正在后台更新最新配额…";
+      banner.textContent = omT("正在后台更新最新配额…", "Updating latest quota in the background…");
       card.append(banner);
     }
 
@@ -812,22 +823,22 @@ QUOTA_WIDGET_JS = r"""(() => {
         pHeader.textContent = pool.name || pool.short_name || pool.id;
         poolCard.append(pHeader);
 
-        poolCard.append(createWindowRow("5 小时剩余", pool.five_hour));
-        poolCard.append(createWindowRow("周剩余", pool.weekly));
+        poolCard.append(createWindowRow(omT("5 小时剩余", "5-hour remaining"), pool.five_hour));
+        poolCard.append(createWindowRow(omT("周剩余", "Weekly remaining"), pool.weekly));
         poolsEl.append(poolCard);
       }
       card.append(poolsEl);
     } else {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = loading ? "正在查询 agy /quota…" : "暂无可用配额数据";
+      empty.textContent = loading ? omT("正在查询 agy /quota…", "Querying agy /quota…") : omT("暂无可用配额数据", "No quota data available");
       card.append(empty);
     }
 
     const footer = document.createElement("div");
     footer.className = "footer";
     const hint = document.createElement("span");
-    hint.textContent = "每 2 分钟自动更新 · 可拖动角标";
+    hint.textContent = omT("每 2 分钟自动更新 · 可拖动角标", "Auto-updates every 2 min · drag the badge to move");
     footer.append(hint);
 
     const hasCustom = dockApi?.hasCustomPos ? dockApi.hasCustomPos() : Boolean(loadSavedPos());
@@ -835,7 +846,7 @@ QUOTA_WIDGET_JS = r"""(() => {
       const resetPosBtn = document.createElement("button");
       resetPosBtn.type = "button";
       resetPosBtn.className = "link-btn";
-      resetPosBtn.textContent = "重置位置";
+      resetPosBtn.textContent = omT("重置位置", "Reset position");
       resetPosBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         if (dockApi?.resetPosition) {
@@ -895,7 +906,7 @@ QUOTA_WIDGET_JS = r"""(() => {
       if (!data) {
         data = {
           ok: false,
-          error: err instanceof Error ? err.message : "网络请求失败",
+          error: err instanceof Error ? err.message : omT("网络请求失败", "Network request failed"),
           pools: [],
           fetched_at: new Date().toISOString(),
         };

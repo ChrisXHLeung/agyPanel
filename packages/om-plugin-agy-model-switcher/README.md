@@ -34,3 +34,7 @@ om-plugin-agy-model-switcher install --omnigent-dir /path/to/omnigent
 - `OMNIGENT_AGY_BIN`: Override path to the `agy` binary (falls back to `PATH`, then `~/.local/bin/agy`).
 - `OMNIGENT_MODELS_CACHE_TTL_SECONDS`: Model catalog cache TTL in seconds (default `600`).
 - `OMNIGENT_QUOTA_TIMEOUT_SECONDS`: Subprocess timeout in seconds (default `20`).
+
+## Interface Language
+
+The widget follows the browser / OS language: Chinese when `navigator.languages[0]` starts with `zh`, English otherwise. API messages follow the `Accept-Language` header the same way and default to English.

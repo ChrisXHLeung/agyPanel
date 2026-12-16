@@ -5,6 +5,17 @@ from __future__ import annotations
 import hashlib
 
 MODEL_SWITCHER_WIDGET_JS = r"""(() => {
+  const OM_LANG_ZH = (() => {
+    try {
+      const langs = navigator.languages && navigator.languages.length
+        ? navigator.languages
+        : [navigator.language || ""];
+      return String(langs[0] || "").toLowerCase().startsWith("zh");
+    } catch {
+      return false;
+    }
+  })();
+  const omT = (zh, en) => (OM_LANG_ZH ? zh : en);
   if (window.__OM_PLUGIN_AGY_MODEL_SWITCHER__) return;
   window.__OM_PLUGIN_AGY_MODEL_SWITCHER__ = true;
 
@@ -320,13 +331,13 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
   pill.type = "button";
   pill.className = "pill";
   pill.setAttribute("aria-expanded", "false");
-  pill.setAttribute("aria-label", "Antigravity 会话模型切换");
+  pill.setAttribute("aria-label", omT("Antigravity 会话模型切换", "Antigravity session model switcher"));
 
   const dot = document.createElement("span");
   dot.className = "dot muted";
   const pillText = document.createElement("span");
   pillText.className = "pill-text";
-  pillText.textContent = "模型";
+  pillText.textContent = omT("模型", "Model");
   pill.append(dot, pillText);
   slotShadow.append(slotStyle, pill);
 
@@ -341,7 +352,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
   const card = document.createElement("div");
   card.className = "card";
   card.setAttribute("role", "dialog");
-  card.setAttribute("aria-label", "Antigravity 会话模型切换");
+  card.setAttribute("aria-label", omT("Antigravity 会话模型切换", "Antigravity session model switcher"));
   overlayShadow.append(overlayStyle, card);
 
   function strippedPath() {
@@ -496,12 +507,12 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
 
   function sessionStatusMeta() {
     if (sessionInfo?.live && sessionInfo?.busy) {
-      return { dotClass: "dot warn", badgeClass: "badge busy", label: "生成中" };
+      return { dotClass: "dot warn", badgeClass: "badge busy", label: omT("生成中", "Generating") };
     }
     if (sessionInfo?.live) {
-      return { dotClass: "dot", badgeClass: "badge live", label: "运行中" };
+      return { dotClass: "dot", badgeClass: "badge live", label: omT("运行中", "Running") };
     }
-    return { dotClass: "dot muted", badgeClass: "badge", label: "休眠中" };
+    return { dotClass: "dot muted", badgeClass: "badge", label: omT("休眠中", "Sleeping") };
   }
 
   function renderPill() {
@@ -519,9 +530,9 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     const status = sessionStatusMeta();
     dot.className = status.dotClass;
 
-    const curText = sessionInfo.current_model || sessionInfo.model_override || "默认模型";
+    const curText = sessionInfo.current_model || sessionInfo.model_override || omT("默认模型", "Default model");
     pillText.textContent = curText;
-    pill.title = `Antigravity 模型: ${curText} (${status.label})`;
+    pill.title = omT(`Antigravity 模型: ${curText} (${status.label})`, `Antigravity model: ${curText} (${status.label})`);
     pill.classList.toggle("active", open);
     pill.setAttribute("aria-expanded", String(open));
     applyDockPosition();
@@ -556,7 +567,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
 
     const title = document.createElement("span");
     title.className = "model-title";
-    title.textContent = "当前会话模型";
+    title.textContent = omT("当前会话模型", "Current session model");
 
     const status = sessionStatusMeta();
     const badge = document.createElement("span");
@@ -567,8 +578,8 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
 
     const currentLabel = document.createElement("div");
     currentLabel.className = "model-current";
-    const curText = sessionInfo.current_model || sessionInfo.model_override || "默认模型";
-    currentLabel.textContent = sessionLoading ? "正在读取会话状态…" : `当前：${curText}`;
+    const curText = sessionInfo.current_model || sessionInfo.model_override || omT("默认模型", "Default model");
+    currentLabel.textContent = sessionLoading ? omT("正在读取会话状态…", "Reading session state…") : omT(`当前：${curText}`, `Current: ${curText}`);
     currentLabel.title = curText;
     box.append(currentLabel);
 
@@ -576,7 +587,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     if (modelsLoading && (!Array.isArray(models) || models.length === 0)) {
       const hint = document.createElement("div");
       hint.className = "model-current";
-      hint.textContent = "正在加载可用模型列表…";
+      hint.textContent = omT("正在加载可用模型列表…", "Loading available models…");
       box.append(hint);
       return box;
     }
@@ -585,8 +596,8 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
       const errHint = document.createElement("div");
       errHint.className = "model-feedback err";
       errHint.textContent = modelsData?.error
-        ? `加载模型列表失败：${modelsData.error}`
-        : "暂无可用模型列表";
+        ? omT(`加载模型列表失败：${modelsData.error}`, `Failed to load models: ${modelsData.error}`)
+        : omT("暂无可用模型列表", "No models available");
       box.append(errHint);
       return box;
     }
@@ -598,7 +609,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
 
     const select = document.createElement("select");
     select.className = "model-select";
-    select.setAttribute("aria-label", "选择 Antigravity 模型");
+    select.setAttribute("aria-label", omT("选择 Antigravity 模型", "Select Antigravity model"));
     select.disabled = switching;
 
     const groups = new Map();
@@ -628,9 +639,9 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     switchBtn.type = "button";
     switchBtn.className = "btn btn-primary";
     switchBtn.disabled = switching || !selectedModelId || Boolean(sessionInfo.live && sessionInfo.busy);
-    switchBtn.textContent = switching ? "切换中…" : "切换";
+    switchBtn.textContent = switching ? omT("切换中…", "Switching…") : omT("切换", "Switch");
     if (sessionInfo.live && sessionInfo.busy) {
-      switchBtn.title = "会话正在生成回复，完成后可切换";
+      switchBtn.title = omT("会话正在生成回复，完成后可切换", "Session is generating a reply; switch after it finishes");
     }
     switchBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -648,12 +659,12 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     } else if (sessionInfo.live && sessionInfo.busy) {
       const fb = document.createElement("div");
       fb.className = "model-current";
-      fb.textContent = "回复生成中，请等待本轮完成后再切换";
+      fb.textContent = omT("回复生成中，请等待本轮完成后再切换", "A reply is being generated; wait for this turn to finish before switching");
       box.append(fb);
     } else if (!sessionInfo.live) {
       const fb = document.createElement("div");
       fb.className = "model-current";
-      fb.textContent = "会话当前休眠，切换将保存并在下次唤醒时生效";
+      fb.textContent = omT("会话当前休眠，切换将保存并在下次唤醒时生效", "Session is asleep; the switch will be saved and applied on next wake");
       box.append(fb);
     }
 
@@ -675,13 +686,13 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     titleCol.className = "title-col";
     const title = document.createElement("div");
     title.className = "title";
-    title.textContent = "Antigravity 模型切换";
+    title.textContent = omT("Antigravity 模型切换", "Antigravity model switcher");
     const subtitle = document.createElement("div");
     subtitle.className = "subtitle";
-    const curText = sessionInfo.current_model || sessionInfo.model_override || "默认模型";
+    const curText = sessionInfo.current_model || sessionInfo.model_override || omT("默认模型", "Default model");
     subtitle.textContent = sessionLoading || modelsLoading
-      ? "正在刷新…"
-      : `当前：${curText}`;
+      ? omT("正在刷新…", "Refreshing…")
+      : omT(`当前：${curText}`, `Current: ${curText}`);
     titleCol.append(title, subtitle);
 
     const actions = document.createElement("div");
@@ -696,7 +707,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     iconSpan.textContent = "↻";
     if (busyRefresh) iconSpan.className = "spin";
     const textSpan = document.createElement("span");
-    textSpan.textContent = busyRefresh ? "刷新中" : "刷新";
+    textSpan.textContent = busyRefresh ? omT("刷新中", "Refreshing") : omT("刷新", "Refresh");
     refreshBtn.append(iconSpan, textSpan);
     refreshBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -709,7 +720,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn btn-icon";
-    closeBtn.setAttribute("aria-label", "关闭");
+    closeBtn.setAttribute("aria-label", omT("关闭", "Close"));
     closeBtn.textContent = "×";
     closeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -728,14 +739,14 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     const footer = document.createElement("div");
     footer.className = "footer";
     const hint = document.createElement("span");
-    hint.textContent = "仅在 Antigravity 会话显示 · 可拖动";
+    hint.textContent = omT("仅在 Antigravity 会话显示 · 可拖动", "Shown only in Antigravity sessions · draggable");
     footer.append(hint);
 
     if (loadSavedPos()) {
       const resetPosBtn = document.createElement("button");
       resetPosBtn.type = "button";
       resetPosBtn.className = "link-btn";
-      resetPosBtn.textContent = "重置位置";
+      resetPosBtn.textContent = omT("重置位置", "Reset position");
       resetPosBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         savePos(null);
@@ -784,7 +795,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
       if (!modelsData) {
         modelsData = {
           ok: false,
-          error: err instanceof Error ? err.message : "加载模型失败",
+          error: err instanceof Error ? err.message : omT("加载模型失败", "Failed to load models"),
           models: [],
         };
       }
@@ -857,7 +868,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
       const body = await resp.json().catch(() => ({}));
       if (currentSessionId !== targetSessionId) return;
       if (!resp.ok || body.ok === false) {
-        const msg = body.error || body.detail || `切换失败 (HTTP ${resp.status})`;
+        const msg = body.error || body.detail || omT(`切换失败 (HTTP ${resp.status})`, `Switch failed (HTTP ${resp.status})`);
         switchNotice = { ok: false, text: msg };
       } else {
         const displayName = body.display_name || targetModelId;
@@ -872,7 +883,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
         selectedModelId = targetModelId;
         switchNotice = {
           ok: true,
-          text: body.detail || `已切换到 ${displayName}`,
+          text: body.detail || omT(`已切换到 ${displayName}`, `Switched to ${displayName}`),
         };
         setTimeout(() => {
           if (currentSessionId === targetSessionId) {
@@ -883,7 +894,7 @@ MODEL_SWITCHER_WIDGET_JS = r"""(() => {
     } catch (err) {
       switchNotice = {
         ok: false,
-        text: err instanceof Error ? err.message : "网络请求失败",
+        text: err instanceof Error ? err.message : omT("网络请求失败", "Network request failed"),
       };
     } finally {
       switching = false;

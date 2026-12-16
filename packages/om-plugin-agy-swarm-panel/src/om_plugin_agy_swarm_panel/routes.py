@@ -9,6 +9,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from .service import (
+    _set_ui_lang,
+    _tr,
     _user_can_access_conversation,
     _utc_now_iso,
     build_global_swarm_overview,
@@ -23,6 +25,7 @@ except ImportError:
 
 
 def _require_user(request: Request, auth_provider: Any) -> str | None:
+    _set_ui_lang(request)
     if _omnigent_require_user is not None:
         return _omnigent_require_user(request, auth_provider)
     if auth_provider is None:
@@ -108,7 +111,7 @@ def register_routes(
         if not allowed:
             return JSONResponse(
                 status_code=403,
-                content={"ok": False, "error": "无权查看该会话的子代理信息"},
+                content={"ok": False, "error": _tr("无权查看该会话的子代理信息", "You are not allowed to view subagents of this session")},
                 headers={"Cache-Control": "no-store"},
             )
 

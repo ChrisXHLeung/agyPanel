@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "om-plugin-agy-model-switcher"
-version = "0.1.0"
+version = "0.1.1"
 description = "Standalone Omnigent plugin for inspecting and switching Antigravity session models."
 readme = "README.md"
 requires-python = ">=3.12"

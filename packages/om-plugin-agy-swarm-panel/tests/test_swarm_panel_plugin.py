@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,34 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from om_plugin_agy_swarm_panel import cli, installer, routes, service, widget  # noqa: E402
+
+
+def _assert_widget_i18n(testcase: unittest.TestCase, js: str) -> None:
+    """Every visible Chinese literal must be wrapped in omT(zh, en) and follow navigator.languages."""
+    cjk = re.compile(r"[\u4e00-\u9fff]")
+    testcase.assertIn("const OM_LANG_ZH", js)
+    testcase.assertIn("const omT = (zh, en) => (OM_LANG_ZH ? zh : en);", js)
+    for lineno, line in enumerate(js.splitlines(), 1):
+        if not cjk.search(line):
+            continue
+        testcase.assertIn("omT(", line, msg=f"unwrapped Chinese text at JS line {lineno}: {line.strip()}")
+        for match in re.finditer(r"omT\((\"[^\"]*\"|`[^`]*`), (\"[^\"]*\"|`[^`]*`)\)", line):
+            testcase.assertFalse(cjk.search(match.group(2)), msg=f"English fallback contains Chinese: {line.strip()}")
+    start = js.index("const OM_LANG_ZH")
+    end = js.index("\n", js.index("const omT"))
+    snippet = js[start:end]
+    script = (
+        "const results = [];\n"
+        "for (const langs of [['zh-CN', 'en'], ['zh-TW'], ['en-US', 'zh-CN'], ['fr-FR'], []]) {\n"
+        "  Object.defineProperty(globalThis, 'navigator', { value: { languages: langs, language: langs[0] || 'en-US' }, configurable: true, writable: true });\n"
+        "  results.push((() => {\n" + snippet + "\n    return omT('zh', 'en');\n  })());\n"
+        "}\n"
+        "console.log(JSON.stringify(results));\n"
+    )
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+    testcase.assertEqual(proc.returncode, 0, msg=proc.stderr)
+    testcase.assertEqual(json.loads(proc.stdout), ["zh", "zh", "en", "en", "en"])
+
 
 ORIG_DIR = Path("/home/chris/.omnigent/hotfix/orig-0.26.0")
 
@@ -517,6 +546,23 @@ class InstallerAndCliTests(unittest.TestCase):
             self.assertEqual(usage_dst.read_text(encoding="utf-8"), orig_usage)
             self.assertEqual(app_dst.read_text(encoding="utf-8"), orig_app)
             self.assertIn('"installed": false', buf.getvalue())
+
+
+class LanguageTests(unittest.TestCase):
+    def test_widget_follows_browser_language(self) -> None:
+        _assert_widget_i18n(self, widget.SWARM_WIDGET_JS)
+
+    def test_backend_messages_follow_accept_language(self) -> None:
+        self.assertTrue(service._accept_language_is_zh("zh-CN,zh;q=0.9,en;q=0.8"))
+        self.assertTrue(service._accept_language_is_zh("zh-Hant-TW"))
+        self.assertFalse(service._accept_language_is_zh("en-US,zh-CN;q=0.5"))
+        self.assertFalse(service._accept_language_is_zh(None))
+        self.assertEqual(service._tr("中文", "English"), "English")
+        token = service._UI_LANG_ZH.set(True)
+        try:
+            self.assertEqual(service._tr("中文", "English"), "中文")
+        finally:
+            service._UI_LANG_ZH.reset(token)
 
 
 if __name__ == "__main__":

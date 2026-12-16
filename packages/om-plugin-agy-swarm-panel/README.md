@@ -21,3 +21,7 @@ All AGY brain and bridge directories are resolved dynamically at runtime without
 
 - `Path.home() / ".gemini" / "antigravity-cli" / "brain"`
 - `OMNIGENT_DATA_DIR / "antigravity-native"` (falling back to `Path.home() / ".omnigent" / "antigravity-native"`)
+
+## Interface Language
+
+The widget follows the browser / OS language: Chinese when `navigator.languages[0]` starts with `zh`, English otherwise. API messages follow the `Accept-Language` header the same way and default to English.

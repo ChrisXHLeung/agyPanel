@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,34 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from om_plugin_agy_quota import cli, installer, routes, service, widget  # noqa: E402
+
+
+def _assert_widget_i18n(testcase: unittest.TestCase, js: str) -> None:
+    """Every visible Chinese literal must be wrapped in omT(zh, en) and follow navigator.languages."""
+    cjk = re.compile(r"[\u4e00-\u9fff]")
+    testcase.assertIn("const OM_LANG_ZH", js)
+    testcase.assertIn("const omT = (zh, en) => (OM_LANG_ZH ? zh : en);", js)
+    for lineno, line in enumerate(js.splitlines(), 1):
+        if not cjk.search(line):
+            continue
+        testcase.assertIn("omT(", line, msg=f"unwrapped Chinese text at JS line {lineno}: {line.strip()}")
+        for match in re.finditer(r"omT\((\"[^\"]*\"|`[^`]*`), (\"[^\"]*\"|`[^`]*`)\)", line):
+            testcase.assertFalse(cjk.search(match.group(2)), msg=f"English fallback contains Chinese: {line.strip()}")
+    start = js.index("const OM_LANG_ZH")
+    end = js.index("\n", js.index("const omT"))
+    snippet = js[start:end]
+    script = (
+        "const results = [];\n"
+        "for (const langs of [['zh-CN', 'en'], ['zh-TW'], ['en-US', 'zh-CN'], ['fr-FR'], []]) {\n"
+        "  Object.defineProperty(globalThis, 'navigator', { value: { languages: langs, language: langs[0] || 'en-US' }, configurable: true, writable: true });\n"
+        "  results.push((() => {\n" + snippet + "\n    return omT('zh', 'en');\n  })());\n"
+        "}\n"
+        "console.log(JSON.stringify(results));\n"
+    )
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+    testcase.assertEqual(proc.returncode, 0, msg=proc.stderr)
+    testcase.assertEqual(json.loads(proc.stdout), ["zh", "zh", "en", "en", "en"])
+
 
 ORIG_DIR = Path("/home/chris/.omnigent/hotfix/orig-0.26.0")
 ORIG_USAGE = ORIG_DIR / "usage.py.orig"
@@ -323,6 +352,11 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(installer.status(omni_dir)["status"], "installed")
             self.assertEqual(cli.main(["uninstall", "--omnigent-dir", str(omni_dir)]), 0)
             self.assertEqual(installer.status(omni_dir)["status"], "not_installed")
+
+
+class LanguageTests(unittest.TestCase):
+    def test_widget_follows_browser_language(self) -> None:
+        _assert_widget_i18n(self, widget.QUOTA_WIDGET_JS)
 
 
 if __name__ == "__main__":

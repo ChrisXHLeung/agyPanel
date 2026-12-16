@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "om-plugin-agy-quota"
-version = "0.1.0"
+version = "0.1.1"
 description = "AGY CLI 5-hour & weekly quota endpoint and floating dock widget plugin for Omnigent"
 readme = "README.md"
 requires-python = ">=3.12"
